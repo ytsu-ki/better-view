@@ -1,0 +1,11 @@
+{
+  "better-view-auto-open": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/session-start.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

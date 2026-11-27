@@ -7,14 +7,28 @@
 // while it is alive and has notified within LEASE_MS; after that, the first one to see something new takes it.
 
 import { execFile } from 'node:child_process';
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, accessSync, constants as fsConst } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tr } from './i18n.mjs';
 import { AG_DIR, isAlive } from './hub.mjs';
 
+const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv) subtitle (item 3 of argv)', '-e', 'end run'];
+
+/** Path to the bundled BetterViewNotify.app executable (custom icon via UNUserNotificationCenter). */
+export function notifierBin(env = process.env) {
+  const candidates = [
+    env.BETTER_VIEW_NOTIFY_BIN,
+    join(HERE, '..', '..', '..', 'bin', 'BetterViewNotify.app', 'Contents', 'MacOS', 'BetterViewNotify'),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try { accessSync(p, fsConst.X_OK); return p; } catch { /* try next */ }
+  }
+  return null;
+}
 
 export const notifyEnabled = () => process.platform === 'darwin' && process.env.BETTER_VIEW_NOTIFY !== '0';
 
@@ -39,13 +53,29 @@ export function takeLease(file = LEASE_FILE, { pid = process.pid, now = Date.now
 
 const clip = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 
-export function notify(title, subtitle, body, run = execFile) {
+export function notify(title, subtitle, body, run = execFile, { bin = notifierBin() } = {}) {
   if (!notifyEnabled()) return false;
-  run('/usr/bin/osascript', [...SCRIPT, clip(title, 60), clip(body, 200), clip(subtitle, 80)], { timeout: 5000 }, (err) => { if (err) console.error(`[notify] osascript failed: ${err.message}`); });
+  const t = clip(title, 60), s = clip(subtitle, 80), b = clip(body, 200);
+  const fallback = () => run('/usr/bin/osascript', [...SCRIPT, t, b, s], { timeout: 5000 }, (err) => {
+    if (err) console.error(`[notify] osascript failed: ${err.message}`);
+  });
+  if (bin) {
+    run(bin, [t, s, b], { timeout: 8000 }, (err) => {
+      if (!err) return;
+      if (err.code === 2) {
+        console.error('[notify] Better View notifications denied in macOS System Settings');
+        return;
+      }
+      console.error(`[notify] helper failed (${err.message}), falling back to osascript`);
+      fallback();
+    });
+    return true;
+  }
+  fallback();
   return true;
 }
 
-const ICON = { STALLED: '🔴', HALTED: '🔴', DEAD: '⛔', WAITING: '🔵' };
+const ICON = { STALLED: '🔴', HALTED: '🔴', DEAD: '⛔', WAITING: '🔵', RUNAWAY: '🔥' };
 
 /** Text for a store 'alert' event. */
 export function alertText(a) {

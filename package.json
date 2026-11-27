@@ -1,6 +1,6 @@
 {
   "name": "better-view",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Antigravity agent progress view: timeline, stall detection, usage and context meters.",
   "license": "MIT",

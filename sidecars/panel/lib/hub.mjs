@@ -18,18 +18,20 @@ export function isAlive(pid) {
  * hub, and a panel inside Antigravity must not read another app's hub. Otherwise the newest file.
  * @returns {{name:string, base:string, csrf:string, pid?:number, lsVersion?:string} | null}
  */
-export function findEndpoint({ dir = join(AG_DIR, 'daemon'), ppid = process.ppid, alive = isAlive } = {}) {
+export function findEndpoint({ dir, ppid = process.ppid, alive = isAlive } = {}) {
   if (process.env.BETTER_VIEW_NO_HUB) return null;
   const ls = process.env.ANTIGRAVITY_LS_ADDRESS;
-  if (ls && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+  // only honor injected sidecar env when scanning the default daemon dir (custom `dir` is used by tests/tools)
+  if (dir === undefined && ls && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     return { name: 'sidecar-env', base: /^https?:\/\//.test(ls) ? ls : `http://${ls}`, csrf: process.env.ANTIGRAVITY_CSRF_TOKEN };
   }
+  const scanDir = dir ?? join(AG_DIR, 'daemon');
   let files = [];
-  try { files = readdirSync(dir).filter((f) => /^hub_\d+\.json$/.test(f)); } catch { return null; }
+  try { files = readdirSync(scanDir).filter((f) => /^hub_\d+\.json$/.test(f)); } catch { return null; }
   const hubs = [];
   for (const f of files) {
     try {
-      const file = join(dir, f);
+      const file = join(scanDir, f);
       const d = JSON.parse(readFileSync(file, 'utf8'));
       if (alive(d.pid) && d.httpPort && d.csrfToken) hubs.push({ d, mtimeMs: statSync(file).mtimeMs });
     } catch { /* unreadable discovery file */ }

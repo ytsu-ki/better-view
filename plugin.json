@@ -2,8 +2,8 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "better-view",
   "displayName": "Better View",
-  "version": "0.5.0",
-  "description": "Sidebar for Antigravity: task checklist, every agent of a Teamwork run on one screen, remaining quota and context, and stall detection with notifications.",
+  "version": "0.7.0",
+  "description": "Aurora Glass Antigravity side panel: state-gated Gemini cosmic aura (0 idle cost), concentric weekly/5h quota rings, context health & quick /compact, thinking effort guard, stall & runaway alerts, native-icon notifications, and Teamwork topology.",
   "license": "MIT",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
@@ -21,6 +21,7 @@
     "progress",
     "monitor",
     "sidebar",
-    "teamwork"
+    "teamwork",
+    "context"
   ]
 }

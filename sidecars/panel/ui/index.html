@@ -7,20 +7,31 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <span class="brand">Better View</span>
-  <span class="conn" id="conn"><i></i><span>…</span></span>
-  <button class="lang" id="lang" type="button" hidden></button>
-</header>
+<div class="shell">
+  <header class="top">
+    <span class="conn" id="conn" title="Better View"><i></i><span class="brand">Better View</span><span class="conn-txt"></span></span>
+    <button class="lang" id="lang" type="button" hidden></button>
+  </header>
 
-<section class="usage" id="usage" aria-label="Usage"></section>
-<section class="ctx" id="ctx" aria-label="Context"></section>
+  <section class="qgrid" id="usage" aria-label="Usage"></section>
 
-<div class="picker-row"><select id="picker" aria-label="Task"></select></div>
+  <section class="card conv-head" id="conv-head">
+    <div class="conv-row">
+      <div class="picker-wrap">
+        <select id="picker" aria-label="Task"></select>
+      </div>
+      <span id="head-pill" class="pill"><span class="dot"></span><span class="pill-tx"></span></span>
+    </div>
+    <div class="meta-chips" id="meta-chips"></div>
+  </section>
 
-<main id="run"><div class="empty">…</div></main>
+  <section class="card ctx" id="ctx" aria-label="Context" hidden></section>
+
+  <main id="run"><div class="empty">…</div></main>
+</div>
 
 <div class="tip" id="tip" role="tooltip"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="app.js" type="module"></script>
 </body>
 </html>

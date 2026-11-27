@@ -27,6 +27,14 @@ function parseArg(v) {
   try { return JSON.parse(v); } catch { return v; }
 }
 
+const FILE_TOOLS = new Set(['read_file', 'view_file', 'edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
+
+function filePathOf(name, rawArgs = {}) {
+  if (!FILE_TOOLS.has(name)) return null;
+  const p = parseArg(rawArgs.Path ?? rawArgs.AbsolutePath ?? rawArgs.TargetFile ?? '');
+  return typeof p === 'string' && p.startsWith('/') ? p : null;
+}
+
 export function toolBrief(name, rawArgs = {}) {
   const a = Object.fromEntries(Object.entries(rawArgs).map(([k, v]) => [k, parseArg(v)]));
   if (a.toolSummary) return clip(a.toolSummary);
@@ -39,10 +47,22 @@ export function toolBrief(name, rawArgs = {}) {
     case 'write_to_file':
     case 'replace_file_content':
     case 'multi_replace_file_content': return clip(base(a.Path ?? a.TargetFile) + (a.Description ? ` · ${a.Description}` : ''));
+    case 'list_dir': return clip(base(a.DirectoryPath ?? ''));
+    case 'grep_search': return clip(a.Query ? `${a.Query}${a.SearchPath ? ` · ${base(a.SearchPath)}` : ''}` : '');
+    case 'find_by_name': return clip(a.Pattern ?? base(a.SearchDirectory ?? ''));
     case 'invoke_subagent': return clip(a.Role ? `${a.Role}` : a.TypeName ?? '');
     case 'send_message': return clip(a.Message ?? '');
     case 'search_web': return clip(a.query);
     case 'manage_task': return clip(`${a.Action ?? ''} ${a.TaskId ? taskShort(a.TaskId) : ''}`);
+    case 'call_mcp_tool': return clip(`${a.ServerName ?? ''}:${a.ToolName ?? ''}`.replace(/^:|:$/g, ''));
+    case 'swarm': return clip([a.action, a.name, a.title].filter(Boolean).join(' '));
+    case 'update_focus': return clip(a.focus ?? '');
+    case 'update_steps': {
+      const list = Array.isArray(a.steps) ? a.steps : [];
+      const done = list.filter((s) => s?.status === 'done').length;
+      const cur = list.find((s) => s?.status === 'in_progress')?.title;
+      return clip(cur ? `${done}/${list.length} · ${cur}` : `${done}/${list.length}`);
+    }
     case 'ask_question': { // questions: [{question, options, is_multi_select}]
       const qs = Array.isArray(a.questions) ? a.questions : [];
       const first = qs[0]?.question;
@@ -66,6 +86,11 @@ export function createRun(id) {
     lastRow: null,
     turnStartedAt: NaN,
     turnModelRows: 0, // model rows (replies, tool results) since the last user message
+    turnPlannerCalls: 0, // PLANNER_RESPONSE count in the current turn (runaway signal)
+    turnToolCalls: 0, // total tool invocations in the current turn
+    turnTokens: { in: 0, out: 0, cacheRead: 0 }, // tokens spent since the last user message
+    turnRecentAt: [], // timestamps of recent steps in this turn (capped at 60)
+    turnRecentSigs: [], // recent tool:brief signatures in this turn (capped at 12)
     prompt: '',
     model: null,
     steps: [],
@@ -75,6 +100,7 @@ export function createRun(id) {
     context: null,
     restartAt: NaN,
     compactedAt: NaN,
+    compactions: 0, // total CHECKPOINT compaction events in this conversation (context rot health)
     lastError: null,
     openThink: null, // think step whose model call has not been closed by the next row yet
     samples: { think: [], tools: {} }, // completed durations (ms) for threshold calibration
@@ -84,6 +110,7 @@ export function createRun(id) {
     brief: '', // what it was asked to do (first message)
     children: new Map(), // childId -> {role, type} from invoke_subagent results
     checklistFile: null, // last markdown checklist this conversation wrote (progress.md, task.md, ...)
+    nativeSteps: null, // latest native update_steps call ({items, updatedAt}) for Teamwork/Swarm fallback
     turns: [], // [{text, startedAt, endedAt, done}] — fallback checklist: one item per user request
     compactTurn: false, // this turn's request is /compact: the compaction checkpoint ends it
     seq: 0,
@@ -155,6 +182,11 @@ export function applyRow(run, row, seenAt) {
       run.pending = [];
       run.turnStartedAt = t;
       run.turnModelRows = 0;
+      run.turnPlannerCalls = 0;
+      run.turnToolCalls = 0;
+      run.turnTokens = { in: 0, out: 0, cacheRead: 0 };
+      run.turnRecentAt = [];
+      run.turnRecentSigs = [];
       const req = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
       run.prompt = clip(req ? req[1] : content, 200);
       run.compactTurn = /^\/compact\b/i.test(req ? req[1].trim() : '');
@@ -169,8 +201,10 @@ export function applyRow(run, row, seenAt) {
 
     case 'PLANNER_RESPONSE': {
       run.turnModelRows++;
+      run.turnPlannerCalls++;
       const inT = row.input_tokens ?? 0, cache = row.cache_read_tokens ?? 0, outT = row.output_tokens ?? 0;
       run.tokens.in += inT; run.tokens.out += outT; run.tokens.cacheRead += cache;
+      run.turnTokens.in += inT; run.turnTokens.out += outT; run.turnTokens.cacheRead += cache;
       if (row.input_tokens != null) run.context = { used: inT + cache + outT, at: t, source: 'estimate' };
       const calls = row.tool_calls || [];
       const text = content.trim();
@@ -183,6 +217,18 @@ export function applyRow(run, row, seenAt) {
       if (end == null) { think.hadCalls = calls.length > 0; run.openThink = think; }
       if (!calls.length && run.turns.length) { const u = run.turns[run.turns.length - 1]; if (!u.done) { u.done = true; u.endedAt = end ?? t; } }
       for (const c of calls) {
+        if (c.name === 'update_steps') {
+          const raw = parseArg(c.args?.steps);
+          if (Array.isArray(raw) && raw.length) {
+            const map = { done: 'done', in_progress: 'doing', pending: 'todo', skipped: 'dropped', failed: 'dropped' };
+            run.nativeSteps = {
+              items: raw.filter((s) => s && typeof s.title === 'string').slice(0, 40).map((s) => ({
+                text: stripMd(s.title), state: map[s.status] || 'todo', depth: 0,
+              })),
+              updatedAt: end ?? t,
+            };
+          }
+        }
         if (!/write_to_file|replace_file_content|write_file|edit_file/.test(c.name)) continue;
         const target = String(parseArg(c.args?.TargetFile ?? c.args?.Path ?? '') ?? '');
         // only progress-style files: requests/briefs also carry checkboxes (acceptance criteria) that never get ticked;
@@ -191,8 +237,17 @@ export function applyRow(run, row, seenAt) {
         if (/(^|\/)(progress|task|tasks|todo|plan|checklist)\.md$/i.test(target) && /(^|\/)\.agents\/|\/brain\/[0-9a-f-]{36}\//i.test(target)) run.checklistFile = target;
       }
       for (const c of calls) {
-        const step = pushStep(run, { kind: 'tool', tool: c.name, brief: toolBrief(c.name, c.args), args: c.args, startedAt: end ?? t, status: 'RUNNING' });
+        const brief = toolBrief(c.name, c.args);
+        const path = filePathOf(c.name, c.args);
+        const step = pushStep(run, { kind: 'tool', tool: c.name, brief, ...(path ? { path } : {}), args: c.args, startedAt: end ?? t, status: 'RUNNING' });
         run.pending.push(step);
+        run.turnToolCalls++;
+        if (Number.isFinite(end ?? t)) {
+          run.turnRecentAt.push(end ?? t);
+          if (run.turnRecentAt.length > 60) run.turnRecentAt.shift();
+        }
+        run.turnRecentSigs.push(`${c.name}:${brief}`);
+        if (run.turnRecentSigs.length > 12) run.turnRecentSigs.shift();
       }
       break;
     }
@@ -246,6 +301,7 @@ export function applyRow(run, row, seenAt) {
     case 'CHECKPOINT': {
       if (/compaction/i.test(content)) {
         run.compactedAt = t;
+        run.compactions++;
         run.lastRow.compaction = true;
         if (run.compactTurn) {
           // your /compact: compacting is the whole turn; it is done once the checkpoint is written (the hub
@@ -288,7 +344,7 @@ export function phaseOf(run, now, lsStatus) {
   return turnOpen(run) || lsBusy ? 'THINKING' : idle; // hub busy after a final reply: a new model call is in flight
 }
 
-const pub = (s) => ({ id: s.id, kind: s.kind, tool: s.tool, brief: s.brief, status: s.status, startedAt: s.startedAt, endedAt: s.endedAt, taskId: s.taskId, exitCode: s.exitCode, outTokens: s.outTokens, final: s.final });
+const pub = (s) => ({ id: s.id, kind: s.kind, tool: s.tool, brief: s.brief, ...(s.path ? { path: s.path } : {}), status: s.status, startedAt: s.startedAt, endedAt: s.endedAt, taskId: s.taskId, exitCode: s.exitCode, outTokens: s.outTokens, final: s.final });
 
 export function snapshot(run, now, extra = {}) {
   const phase = phaseOf(run, now, extra.lsStatus);
@@ -306,6 +362,8 @@ export function snapshot(run, now, extra = {}) {
     .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
     .slice(0, 20)
     .map((b) => ({ ...b, short: taskShort(b.id) }));
+  const tokIn = (run.tokens.in || 0) + (run.tokens.cacheRead || 0);
+  const cacheHitPct = tokIn > 0 ? Math.round((run.tokens.cacheRead / tokIn) * 100) : null;
   return {
     id: run.id,
     phase,
@@ -317,10 +375,15 @@ export function snapshot(run, now, extra = {}) {
     lastActivityAt: run.lastRowAt,
     turnStartedAt: run.turnStartedAt,
     tokens: run.tokens,
+    turnTokens: run.turnTokens,
+    turnPlannerCalls: run.turnPlannerCalls,
+    turnToolCalls: run.turnToolCalls,
+    cacheHitPct,
     context: extra.liveContext || run.context,
     bgTasks,
     restartAt: run.restartAt,
     compactedAt: run.compactedAt,
+    compactions: run.compactions,
     lastError: run.lastError,
     turnOpen: turnOpen(run),
     parentId: run.parentId,
@@ -328,6 +391,7 @@ export function snapshot(run, now, extra = {}) {
     brief: run.brief,
     children: [...run.children],
     checklistFile: run.checklistFile,
+    nativeSteps: run.nativeSteps,
     turns: run.turns.slice(-15),
     timeline: run.steps.slice(-TIMELINE_LIMIT).map(pub),
   };

@@ -1,12 +1,13 @@
-// MCP Apps bridge (SEP-1865, as implemented by Antigravity 2.32): only active when the panel runs inside the
-// host's sandboxed frame. JSON-RPC 2.0 over postMessage to window.parent:
-//   app → host  ui/initialize, ui/notifications/initialized, tools/call {name: "state"} (polled)
+// MCP Apps bridge (SEP-1865, Antigravity 2.34+): active when running inside the host's sandboxed frame.
+// JSON-RPC 2.0 over postMessage to window.parent:
+//   app → host  ui/initialize, ui/notifications/initialized, tools/call, ui/message,
+//               ui/update-model-context, com.google.antigravity/toggle-aux-pane
 //   host → app  responses, ui/notifications/tool-input, ui/notifications/host-context-changed, pings
-// The panel reads window.BV_HOST: if present it is the data source instead of /api/events.
 (() => {
   if (window.parent === window) return;
   const PROTOCOL = '2026-01-26';
-  const POLL_MS = 1500;
+  const POLL_VISIBLE_MS = 400;
+  const POLL_HIDDEN_MS = 2000;
   let seq = 0;
   const pending = new Map();
   const send = (msg) => window.parent.postMessage(msg, '*');
@@ -18,27 +19,36 @@
     setTimeout(() => { if (pending.delete(id)) reject(new Error(`${method} timed out`)); }, timeoutMs);
   });
 
-  // host theme → the panel's tokens (spec variable names, each with our own fallback)
-  const MAP = {
-    '--color-background-primary': '--page', '--color-background-secondary': '--sunk',
-    '--color-text-primary': '--ink', '--color-text-secondary': '--ink-2', '--color-text-tertiary': '--ink-3', '--color-text-info': '--ok',
-    '--color-border-primary': '--hair', '--color-text-warning': '--warning', '--color-text-danger': '--critical',
-  };
+  // Sync host dark/light theme and sans font without clobbering Better View's Aurora Glass palette.
   function applyContext(ctx) {
     if (!ctx) return;
     const root = document.documentElement;
     if (ctx.theme === 'dark' || ctx.theme === 'light') root.dataset.theme = ctx.theme;
-    const vars = ctx.styles?.variables || {};
-    for (const [from, to] of Object.entries(MAP)) if (typeof vars[from] === 'string' && vars[from]) root.style.setProperty(to, vars[from]);
-    if (typeof vars['--font-sans'] === 'string') root.style.setProperty('font-family', vars['--font-sans']);
+    const font = ctx.styles?.variables?.['--font-sans'];
+    if (typeof font === 'string' && font.trim()) root.style.setProperty('--font-sans', font);
   }
 
-  const host = { conversationId: null, onConversation: null };
+  let focusId = null;
+  let lastFocusSent = undefined;
+  let lastRev = null;
+  let pollTimer = null;
+  let triggerPoll = null;
+
+  const host = {
+    conversationId: null,
+    onConversation: null,
+    onTick: null,
+    capabilities: {},
+    canMessage: false,
+    canContext: false,
+    canOpenFile: true,
+  };
+
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent) return;
     const m = e.data;
     if (!m || m.jsonrpc !== '2.0') return;
-    if (m.id != null && !m.method) { // a response to one of ours
+    if (m.id != null && !m.method) {
       const p = pending.get(m.id);
       if (!p) return;
       pending.delete(m.id);
@@ -50,25 +60,91 @@
       const conv = m.params?.arguments?.conversationId;
       if (typeof conv === 'string') { host.conversationId = conv; host.onConversation?.(conv); }
     }
-    if (m.id != null && m.method) send({ jsonrpc: '2.0', id: m.id, result: {} }); // ping, resource-teardown, ...
+    if (m.id != null && m.method) send({ jsonrpc: '2.0', id: m.id, result: {} });
   });
 
   host.start = async (onState, onError) => {
     try {
-      const init = await request('ui/initialize', { protocolVersion: PROTOCOL, appInfo: { name: 'Better View', version: '1' }, appCapabilities: {} });
+      const init = await request('ui/initialize', { protocolVersion: PROTOCOL, appInfo: { name: 'Better View', version: '0.7.0' }, appCapabilities: {} });
+      host.capabilities = init?.hostCapabilities || {};
+      host.canMessage = !!host.capabilities.message;
+      host.canContext = !!host.capabilities.updateModelContext;
       applyContext(init?.hostContext);
-      host.onLocale?.(init?.hostContext?.locale); // the host's language, until the server's state says otherwise
+      host.onLocale?.(init?.hostContext?.locale);
       notify('ui/notifications/initialized');
     } catch (err) { onError(err); }
+
+    let inFlight = false;
+    let repoll = false;
     const poll = async () => {
+      if (inFlight) { repoll = true; return; }
+      inFlight = true;
+      clearTimeout(pollTimer);
+      const sentFocus = focusId;
       try {
-        const r = await request('tools/call', { name: 'state', arguments: {} });
-        if (r?.structuredContent) onState(r.structuredContent); else onError(new Error('empty state'));
-      } catch (err) { onError(err); }
-      setTimeout(poll, POLL_MS);
+        const args = {};
+        if (sentFocus) args.focusId = sentFocus;
+        if (lastRev != null && sentFocus === lastFocusSent) args.sinceRev = lastRev;
+        const r = await request('tools/call', { name: 'state', arguments: args });
+        const sc = r?.structuredContent;
+        if (sc?.unchanged) {
+          host.onTick?.(sc.now);
+        } else if (sc) {
+          lastRev = sc.rev ?? null;
+          lastFocusSent = sentFocus;
+          onState(sc);
+        } else {
+          onError(new Error('empty state'));
+        }
+      } catch (err) { lastRev = null; onError(err); }
+      inFlight = false;
+      if (repoll) {
+        repoll = false;
+        poll();
+      } else {
+        pollTimer = setTimeout(poll, document.hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS);
+      }
     };
+    triggerPoll = () => {
+      clearTimeout(pollTimer);
+      if (inFlight) { repoll = true; return; }
+      poll();
+    };
+    document.addEventListener?.('visibilitychange', () => { if (!document.hidden) triggerPoll(); });
+    window.addEventListener('focus', () => triggerPoll());
     poll();
   };
+
+  host.setFocus = (id) => {
+    const next = id || null;
+    if (next === focusId) return;
+    focusId = next;
+    lastRev = null;
+    triggerPoll?.();
+  };
+
   host.callTool = (name, args = {}) => request('tools/call', { name, arguments: args });
+
+  host.sendMessage = async (text, { target } = {}) => {
+    if (!host.canMessage) throw new Error('message capability unavailable');
+    // SEP-1865 (McpUiMessageRequestSchema) requires content to be ContentBlock[]
+    const params = { role: 'user', content: [{ type: 'text', text: String(text) }] };
+    if (target === 'new') params._meta = { 'com.google.antigravity/message': { target: 'new' } };
+    const res = await request('ui/message', params);
+    if (res?.isError) throw new Error(res.message || 'host rejected message');
+    return res;
+  };
+
+  host.updateModelContext = (text) => {
+    if (!host.canContext) return Promise.reject(new Error('updateModelContext capability unavailable'));
+    return request('ui/update-model-context', { content: text ? [{ type: 'text', text: String(text) }] : [] });
+  };
+
+  host.openFile = (absPath) => {
+    if (typeof absPath !== 'string' || !absPath.startsWith('/')) return Promise.resolve({ isError: true });
+    const uri = 'file://' + absPath.split('/').map(encodeURIComponent).join('/');
+    return request('com.google.antigravity/toggle-aux-pane', { tabType: 'fileView', uri }).catch(() => ({ isError: true }));
+  };
+
   window.BV_HOST = host;
 })();

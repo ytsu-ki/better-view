@@ -59,6 +59,14 @@ export function decodeModel(blob) {
   } catch { return null; }
 }
 
+const EFFORT_RE = /(?:^|[\s\-·(])(minimal|low|medium|high|xhigh|max)(?:$|[\s)])/i;
+/** Extracts the normalized thinking effort tier ('minimal'..'max') from a model id or display label, or null. */
+export function effortOf(model) {
+  if (!model) return null;
+  const m = String(model).match(EFFORT_RE);
+  return m ? m[1].toLowerCase() : null;
+}
+
 /** "claude-opus-5-5-medium" → "Claude Opus 5.5 · Medium", "gemini-4-hydrogen-tiered-high" → "Gemini 4 Hydrogen · High". */
 export function prettyModel(id) {
   if (!id) return null;

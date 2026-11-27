@@ -68,7 +68,7 @@ const server = createServer((req, res) => {
 
   switch (url.pathname) {
     case '/': case '/sidebar': case '/aux': return send(res, 200, TYPES['.html'], inlinePage()); // one request: see lib/page.mjs
-    case '/api/state': return send(res, 200, 'application/json', JSON.stringify(store.state()));
+    case '/api/state': return send(res, 200, 'application/json', JSON.stringify(store.state({ focusId: url.searchParams.get('focus') || null })));
     case '/api/events': {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write(`data: ${JSON.stringify(store.state())}\n\n`);

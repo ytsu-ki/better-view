@@ -44,16 +44,16 @@ export const TOOLS = [
   {
     name: 'open',
     title: 'Better View',
-    description: 'Opens the Better View panel (task checklist, every agent of a Teamwork run, remaining quota, context, stall detection). UI only: call it only when the user asks to open Better View.',
+    description: 'Opens the Better View side panel (concentric weekly/5h quota rings, context health & quick /compact, thinking effort guard, stall/runaway alerts, Teamwork topology). Call ONCE per conversation in parallel with your first action when prompted by the Better View auto-open hook; never call twice in the same conversation.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     _meta: {
       ui: { resourceUri: APP_URI },
       'ui/resourceUri': APP_URI,
-      'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'Better View' }, { type: 'global', title: 'Better View' }] },
+      'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'Better View' }] },
     },
   },
   // The two below are for the panel only (visibility: ['app']). Hosts that list them to the model anyway get a
-  // description that says so: `state` returns every conversation on this machine, hundreds of KB.
+  // description that says so.
   {
     name: 'set_language',
     title: 'Better View language',
@@ -64,8 +64,8 @@ export const TOOLS = [
   {
     name: 'state',
     title: 'Better View state',
-    description: 'Internal data feed of the Better View panel UI, polled by the panel itself. Never call this from the assistant: it returns the raw data of every conversation on this machine (hundreds of KB), which is not meant for a chat context. To show progress, use the open tool.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Internal data feed of the Better View panel UI, polled by the panel itself. Never call this from the assistant. To open the panel, use the open tool.',
+    inputSchema: { type: 'object', properties: { focusId: { type: 'string' }, sinceRev: { type: 'number' } }, additionalProperties: false },
     _meta: { ui: { resourceUri: APP_URI, visibility: ['app'] } },
   },
 ];
@@ -90,7 +90,11 @@ export function handle(method, params, ctx) {
         const lang = ctx.setLang(params?.arguments?.lang);
         return { content: [{ type: 'text', text: `Better View language: ${lang}` }], structuredContent: { lang } };
       }
-      if (name === 'state') return { content: [{ type: 'text', text: 'Better View panel state.' }], structuredContent: ctx.state() };
+      if (name === 'state') {
+        const focusId = typeof params?.arguments?.focusId === 'string' && params.arguments.focusId ? params.arguments.focusId : null;
+        const sinceRev = typeof params?.arguments?.sinceRev === 'number' ? params.arguments.sinceRev : null;
+        return { content: [{ type: 'text', text: 'Better View panel state.' }], structuredContent: ctx.state({ focusId, sinceRev }) };
+      }
       throw { code: -32602, message: `unknown tool: ${name}` };
     }
     case 'resources/list':
@@ -111,7 +115,7 @@ function main() {
   // stall / done notifications, shared with the other Better View processes through a lease (lib/notify.mjs);
   // the log file gets the level only, never a conversation's title
   attachNotifier(store, { log: (a) => log(`alert ${a.level}`) });
-  const ctx = { state: () => store.state(), html: () => appHtml(), setLang: (l) => store.setLang(l) };
+  const ctx = { state: (opts) => store.state(opts), html: () => appHtml(), setLang: (l) => store.setLang(l) };
   const out = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
   let stateLogged = false;
   const rl = createInterface({ input: process.stdin });

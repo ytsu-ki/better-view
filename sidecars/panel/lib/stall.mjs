@@ -21,6 +21,12 @@ export const DEFAULTS = {
   haltedGrace: 15_000, // LS idle while the transcript is open: allow for poll races
   bgQuiet: 5 * MIN, // background task log not growing
   minSamples: 20,
+  runawayPlannerCalls: 40, // unassisted model turns in a single user request
+  runawayTokens: 2_500_000, // tokens burned in one open turn (with >=15 model calls)
+  runawayLoopTools: 25, // tool calls in one turn before checking tight identical-call loops
+  runawayLoopRepeat: 6, // identical tool+brief among the last 10 calls
+  runawayWindowMs: 3 * MIN, // recent window for rapid loop activity
+  runawayWindowSteps: 12,
 };
 
 export const BUSY_RE = /RUNNING|BUSY|CANCELING/;
@@ -152,6 +158,29 @@ export function assess(run, ctx) {
       tr('在会话里发送“继续”，或重新描述剩余任务', 'Send "continue" in the conversation, or restate what is left'));
   }
 
+  // 3b. runaway loop / burn storm detection (busy open turn burning abnormally fast or repeating identically)
+  if (open && (phase === 'THINKING' || phase === 'TOOL_RUNNING')) {
+    const tt = run.turnTokens || { in: 0, out: 0, cacheRead: 0 };
+    const turnTotalTok = (tt.in || 0) + (tt.cacheRead || 0) + (tt.out || 0);
+    const pCalls = run.turnPlannerCalls || 0;
+    const tCalls = run.turnToolCalls || 0;
+    const recentInWin = (run.turnRecentAt || []).filter((ts) => now - ts <= d.runawayWindowMs).length;
+    const sigCounts = new Map();
+    for (const s of (run.turnRecentSigs || []).slice(-10)) sigCounts.set(s, (sigCounts.get(s) || 0) + 1);
+    const [topSig, topCount] = [...sigCounts].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+    const tightLoop = tCalls >= d.runawayLoopTools && topCount >= d.runawayLoopRepeat && recentInWin >= d.runawayWindowSteps;
+    const burnStorm = turnTotalTok >= d.runawayTokens && pCalls >= 15;
+    const extremeDepth = pCalls >= d.runawayPlannerCalls;
+    if (tightLoop || burnStorm || extremeDepth) {
+      const tokStr = turnTotalTok >= 1e6 ? `${(turnTotalTok / 1e6).toFixed(1)}M` : `${Math.round(turnTotalTok / 1e3)}k`;
+      evidence.push(tr(`本轮已连续调用模型 ${pCalls} 次、工具 ${tCalls} 次（消耗约 ${tokStr} tokens）`, `This turn ran ${pCalls} model calls and ${tCalls} tools (~${tokStr} tokens)`));
+      if (tightLoop && topSig) evidence.push(tr(`近 10 步内重复执行同一操作 ${topCount} 次：${topSig}`, `Repeated the same action ${topCount}/10 times: ${topSig}`));
+      if (burnStorm) evidence.push(tr('单轮 token 消耗异常飙升，可能触发后台自动续跑循环', 'Single-turn token burn is abnormally high (possible runaway auto-continue loop)'));
+      return v('RUNAWAY', tightLoop ? tr('疑似陷入死循环', 'Possible runaway loop') : tr('单轮消耗暴走预警', 'Runaway turn burn alert'), run.turnStartedAt || lastAct,
+        tr('建议立即停止该会话检查，避免继续消耗额度', 'Stop this conversation and inspect before burning more quota'));
+    }
+  }
+
   // 4. running: compare elapsed time with this user's history
   if (phase === 'TOOL_RUNNING') {
     const t = th.tools[pend.tool] ?? th.tool;
@@ -210,4 +239,4 @@ export function assess(run, ctx) {
   return v('OK', '', lastAct, '');
 }
 
-export const ALERT_LEVELS = new Set(['STALLED', 'HALTED', 'DEAD']);
+export const ALERT_LEVELS = new Set(['STALLED', 'HALTED', 'DEAD', 'RUNAWAY']);
