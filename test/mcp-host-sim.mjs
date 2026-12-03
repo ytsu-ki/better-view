@@ -53,11 +53,18 @@ window.addEventListener('message', async (e) => {
 (async () => { const r = await call('resources/read', { uri: 'ui://better-view/panel.html' }); frame.srcdoc = r.result.contents[0].text; })();
 </script>`;
 
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const LOOPBACK_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 createServer(async (req, res) => {
+  if (!LOOPBACK_HOST.test(req.headers.host || '') || (req.headers.origin && !LOOPBACK_ORIGIN.test(req.headers.origin))) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Forbidden');
+  }
   if (req.url === '/rpc' && req.method === 'POST') {
-    let body = '';
-    for await (const c of req) body += c;
-    const { method, params } = JSON.parse(body);
+    let body = '', bytes = 0;
+    for await (const c of req) { bytes += c.length; if (bytes > 262_144) { res.writeHead(413); return res.end('Payload too large'); } body += c; }
+    let parsed; try { parsed = JSON.parse(body); } catch { res.writeHead(400); return res.end('Invalid JSON'); }
+    const { method, params } = parsed || {};
+    if (typeof method !== 'string') { res.writeHead(400); return res.end('Missing method'); }
     const r = await rpc(method, params);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(r));

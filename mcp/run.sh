@@ -1,12 +1,9 @@
 #!/bin/sh
-# Launcher for the MCP server: GUI hosts start it with a minimal PATH, so look for node in common places.
-# Needs Node 22 or newer (node:sqlite); among nvm installs the newest wins, not the first by name.
 cd "$(dirname "$0")" || exit 1
-ok() { [ -n "$1" ] && [ -x "$1" ] && "$1" -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)' 2>/dev/null; }
-for n in "$BETTER_VIEW_NODE" "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node"; do
-  if ok "$n"; then exec "$n" server.mjs; fi
+v_ok() { case "$1" in v2[2-9].*|v[3-9][0-9].*|*/node/2[2-9].*|*/node/[3-9][0-9].*|*/v2[2-9].*|*/v[3-9][0-9].*) return 0;; esac; return 1; }
+ok() { [ -x "${1:-}" ] && { v_ok "$(readlink "$1" 2>/dev/null || echo "$1")" || v_ok "$("$1" -v 2>/dev/null)"; }; }
+for n in "${BETTER_VIEW_NODE:-}" "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node"; do
+  ok "$n" && exec "$n" server.mjs
 done
-n=$(ls -d "$HOME"/.nvm/versions/node/v*/bin/node 2>/dev/null | sort -rV | while IFS= read -r c; do if ok "$c"; then echo "$c"; break; fi; done)
-if ok "$n"; then exec "$n" server.mjs; fi
-echo "[better-view-mcp] Node 22 or newer not found; set BETTER_VIEW_NODE in mcp.json env" >&2
-exit 127
+for d in "$HOME"/.nvm/versions/node/v*; do ok "$d/bin/node" && exec "$d/bin/node" server.mjs; done
+echo "[better-view-mcp] Node >=22 not found; set BETTER_VIEW_NODE in mcp.json env" >&2; exit 127

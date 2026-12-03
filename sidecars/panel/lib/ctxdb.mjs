@@ -1,132 +1,109 @@
-// What fills the context window, and which model ran, as Antigravity recorded it for the latest model call.
-//
-// Every conversation has a SQLite store, ~/.gemini/antigravity/conversations/<id>.db. Its gen_metadata table
-// holds one protobuf per model call; inside it, ContextWindowMetadata (path 1 → 9 → 10) is
-//   1: estimated tokens in use   3: TokenBreakdown   4: context limit
-// and TokenBreakdown is { 1: repeated group { 1: name ("System Prompt" | "Tools" | "Chat Messages" | …),
-// 4: tokens, 5: repeated child { 1: name, 3: tokens } }, 2: total }.
-// The model id of that call sits at 3 → 28 (also 1 → 19), e.g. "claude-opus-5-5-medium": it is how a subagent's
-// model is known at all (its transcript never says). Read-only, cached by file mtime. Needs node:sqlite (Node 22.5+); without it there is simply no breakdown.
-
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { statSync, readdirSync, readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { AG_DIR } from './hub.mjs';
 
 export const CONV_DB_DIR = join(AG_DIR, 'conversations');
-
+export const PROJECTS_DIR = process.env.BETTER_VIEW_PROJECTS_DIR || join(dirname(AG_DIR), 'config', 'projects');
+export const SUMMARIES_DB = join(AG_DIR, 'conversation_summaries.db');
 let DatabaseSync = null;
-try { ({ DatabaseSync } = await import('node:sqlite')); } catch { /* older Node: feature off */ }
-export const available = () => DatabaseSync != null;
+try { ({ DatabaseSync } = await import('node:sqlite')); } catch {}
 
-// ---- minimal protobuf reader (wire types 0, 1, 2, 5) ----
 function varint(b, i) {
-  let r = 0, mul = 1;
-  for (;;) {
-    if (i >= b.length) throw new Error('truncated');
+  for (let r = 0, mul = 1, k = 0; i < b.length; mul *= 128, k++) {
+    if (k >= 10) throw new Error('overlong varint');
     const x = b[i++];
     r += (x & 0x7f) * mul;
     if (x < 0x80) return [r, i];
-    mul *= 128;
   }
+  throw new Error('truncated');
 }
 export function fields(b) {
   const out = [];
-  let i = 0;
-  while (i < b.length) {
-    let key; [key, i] = varint(b, i);
+  for (let i = 0, key, v, n; i < b.length;) {
+    [key, i] = varint(b, i);
     const f = Math.floor(key / 8), w = key % 8;
-    if (f === 0) throw new Error('bad field');
-    let v;
+    if (!f || !Number.isSafeInteger(key)) throw new Error('bad field');
     if (w === 0) [v, i] = varint(b, i);
-    else if (w === 1) { v = b.subarray(i, i + 8); i += 8; }
-    else if (w === 5) { v = b.subarray(i, i + 4); i += 4; }
-    else if (w === 2) { let n; [n, i] = varint(b, i); v = b.subarray(i, i + n); i += n; if (i > b.length) throw new Error('truncated'); }
+    else if (w === 1 || w === 5) { const end = i + (w === 1 ? 8 : 4); if (end > b.length) throw new Error('truncated'); v = b.subarray(i, i = end); }
+    else if (w === 2) { [n, i] = varint(b, i); if (!Number.isSafeInteger(n) || n < 0 || i + n > b.length) throw new Error('truncated'); v = b.subarray(i, i += n); }
     else throw new Error(`wire type ${w}`);
     out.push({ f, w, v });
   }
   return out;
 }
-const first = (fs, f) => fs.find((x) => x.f === f)?.v;
-const text = (v) => (v ? Buffer.from(v).toString('utf8') : '');
 
-/** The model id of one gen_metadata blob ("gemini-4-hydrogen-tiered-high"), or null. */
-export function decodeModel(blob) {
-  try {
-    const top = fields(blob);
-    const cfg = first(top, 3);
-    const id = (cfg && text(first(fields(cfg), 28))) || (() => { const m = first(top, 1); return m ? text(first(fields(m), 19)) : ''; })();
-    return /^[a-z0-9][\w.-]{2,80}$/i.test(id) ? id : null;
-  } catch { return null; }
-}
-
+const first = (fs, f) => fs.find((x) => x.f === f)?.v, sub = (fs, f) => fs.filter((x) => x.f === f && x.w === 2).map((x) => fields(x.v));
+const walk = (b, path) => path.reduce((m, f) => (m ? first(fields(m), f) : null), b), text = (v) => (v ? Buffer.from(v).toString('utf8') : '');
+const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return -1; } }, parseJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } }, cap = (s) => s[0].toUpperCase() + s.slice(1);
 const EFFORT_RE = /(?:^|[\s\-·(])(minimal|low|medium|high|xhigh|max)(?:$|[\s)])/i;
-/** Extracts the normalized thinking effort tier ('minimal'..'max') from a model id or display label, or null. */
-export function effortOf(model) {
-  if (!model) return null;
-  const m = String(model).match(EFFORT_RE);
-  return m ? m[1].toLowerCase() : null;
-}
 
-/** "claude-opus-5-5-medium" → "Claude Opus 5.5 · Medium", "gemini-4-hydrogen-tiered-high" → "Gemini 4 Hydrogen · High". */
+export function decodeModel(blob) {
+  try { const id = text(walk(blob, [3, 28])) || text(walk(blob, [1, 19])); return /^[a-z0-9][\w.-]{2,80}$/i.test(id) ? id : null; } catch { return null; }
+}
+export const effortOf = (model) => (model ? String(model).match(EFFORT_RE)?.[1]?.toLowerCase() ?? null : null);
 export function prettyModel(id) {
   if (!id) return null;
   const parts = String(id).toLowerCase().split('-').filter((p) => p && p !== 'tiered');
   const effort = /^(minimal|low|medium|high|xhigh|max)$/.test(parts.at(-1)) ? parts.pop() : null;
-  const words = [];
-  for (const p of parts) {
-    const prev = words.at(-1);
-    if (/^\d+$/.test(p) && prev && /^\d+$/.test(prev)) words[words.length - 1] = `${prev}.${p}`; // 5-5 → 5.5
-    else words.push(p);
-  }
-  const name = words.map((w) => (w === 'gpt' ? 'GPT' : w === 'oss' ? 'OSS' : /^\d/.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(' ');
-  const E = { xhigh: 'XHigh' };
-  return effort ? `${name} · ${E[effort] ?? effort[0].toUpperCase() + effort.slice(1)}` : name;
+  const name = parts.join(' ').replace(/\b(\d+) (\d+)\b/g, '$1.$2').replace(/\S+/g, (w) => (w === 'gpt' || w === 'oss' || /^\d/.test(w) ? w.toUpperCase() : cap(w)));
+  return effort ? `${name} · ${effort === 'xhigh' ? 'XHigh' : cap(effort)}` : name;
 }
-
-/** Decode one gen_metadata blob into {used, max, total, groups:[{name, tokens, top:[{name, tokens}]}]}, or null. */
 export function decodeBreakdown(blob) {
   try {
-    let m = blob;
-    for (const f of [1, 9, 10]) { m = first(fields(m), f); if (!m) return null; }
-    const meta = fields(m);
-    const bd = first(meta, 3);
+    const m = walk(blob, [1, 9, 10]), meta = m && fields(m), bd = meta && first(meta, 3);
     if (!bd) return null;
-    const bf = fields(bd);
-    const groups = bf.filter((x) => x.f === 1 && x.w === 2).map(({ v }) => {
-      const g = fields(v);
-      const kids = g.filter((x) => x.f === 5 && x.w === 2).map(({ v: c }) => { const k = fields(c); return { name: text(first(k, 1)), tokens: first(k, 3) || 0 }; });
-      return { name: text(first(g, 1)), tokens: first(g, 4) || 0, top: kids.sort((a, b) => b.tokens - a.tokens).slice(0, 3) };
-    }).filter((g) => g.name && g.tokens > 0);
-    if (!groups.length) return null;
-    return { used: first(meta, 1) ?? null, max: first(meta, 4) ?? null, total: first(bf, 2) ?? groups.reduce((s, g) => s + g.tokens, 0), groups };
+    const bf = fields(bd), groups = sub(bf, 1).map((g) => ({
+      name: text(first(g, 1)), tokens: first(g, 4) || 0,
+      top: sub(g, 5).map((k) => ({ name: text(first(k, 1)), tokens: first(k, 3) || 0 })).sort((a, b) => b.tokens - a.tokens).slice(0, 3),
+    })).filter((g) => g.name && g.tokens > 0);
+    return groups.length ? { used: first(meta, 1) ?? null, max: first(meta, 4) ?? null, total: first(bf, 2) ?? groups.reduce((s, g) => s + g.tokens, 0), groups } : null;
   } catch { return null; }
 }
 
-const cache = new Map(); // id -> {stamp, value}
-/** The latest model call of a conversation: {model, breakdown} (either may be null), or null without a store. */
-export function convMeta(id, dir = CONV_DB_DIR) {
-  if (!DatabaseSync) return null;
-  const file = join(dir, `${id}.db`);
-  let st;
-  try { st = statSync(file); } catch { return null; }
-  let wal = 0;
-  try { wal = statSync(`${file}-wal`).mtimeMs; } catch { /* no WAL file right now */ }
-  const stamp = Math.max(st.mtimeMs, wal);
-  const hit = cache.get(id);
-  if (hit && hit.stamp === stamp) return hit.value;
-  let value = null;
+const dbCache = new Map(), projCache = new Map();
+function cachedDb(file, queryFn, empty) {
+  const m = DatabaseSync ? mtime(file) : -1;
+  if (m < 0) return empty();
+  const stamp = Math.max(m, mtime(`${file}-wal`)), hit = dbCache.get(file);
+  if (hit?.stamp === stamp) return hit.value;
   let db;
   try {
-    db = new DatabaseSync(file, { readOnly: true });
-    const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get();
-    if (row?.data) value = { model: decodeModel(row.data), breakdown: decodeBreakdown(row.data) };
-  } catch {
-    // busy or mid-write: keep what we had, and don't remember this stamp, so the next call reads again
-    return hit?.value ?? null;
-  } finally { try { db?.close(); } catch { /* ignore */ } }
-  cache.set(id, { stamp, value });
-  return value;
+    const value = queryFn(db = new DatabaseSync(file, { readOnly: true }));
+    if (value instanceof Map) value._stamp = stamp;
+    dbCache.delete(file); dbCache.set(file, { stamp, value });
+    if (dbCache.size > 64) dbCache.delete(dbCache.keys().next().value);
+    return value;
+  } catch { return hit?.value ?? empty(); } finally { try { db?.close(); } catch {} }
+}
+export const convMeta = (id, dir = CONV_DB_DIR) => cachedDb(join(dir, `${id}.db`), (db) => {
+  const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get();
+  return row?.data ? { model: decodeModel(row.data), breakdown: decodeBreakdown(row.data) } : null;
+}, () => null);
+export const workspaceName = (uri) => (typeof uri === 'string' && uri ? safeDecode(uri.replace(/^file:\/\//, '')).split('/').filter(Boolean).pop() || null : null);
+export function loadProjects(dir = PROJECTS_DIR) {
+  let files;
+  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return new Map(); }
+  const stamp = [mtime(dir), ...files.map((f) => `${f}:${mtime(join(dir, f))}`)].join('|');
+  if (projCache.get(dir)?.stamp === stamp) return projCache.get(dir).map;
+  const map = new Map();
+  for (const f of files) try { const j = parseJson(readFileSync(join(dir, f), 'utf8')); if (j?.id && j?.name) map.set(j.id, j.name); } catch {}
+  projCache.set(dir, { stamp, map });
+  return map;
 }
 
-/** The latest model call's context breakdown for a conversation, or null. */
-export const contextBreakdown = (id, dir) => convMeta(id, dir)?.breakdown ?? null;
+const SUMMARY_COLS = 'conversation_id title status project_id workspace_uris agent_name parent_conversation_id nesting_depth not_fully_idle killed group_id last_modified_time'.split(' ');
+export const convSummaries = (dbFile = SUMMARIES_DB) => cachedDb(dbFile, (db) => {
+  const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
+  const wanted = SUMMARY_COLS.filter((c) => cols.has(c));
+  if (!wanted.includes('conversation_id')) return new Map();
+  const parents = new Map();
+  try { for (const r of db.prepare('SELECT conversation_id, parent_id FROM conversation_parents').all()) if (r.conversation_id && r.parent_id) parents.set(r.conversation_id, r.parent_id); } catch {}
+  return new Map(db.prepare(`SELECT ${wanted.join(', ')} FROM conversation_summaries`).all().filter((r) => r.conversation_id).map((r) => {
+    const a = parseJson(r.workspace_uris || '');
+    return [r.conversation_id, { title: r.title || null, status: r.status || null, projectId: r.project_id || null, workspaceUri: Array.isArray(a) && typeof a[0] === 'string' ? a[0] : null,
+      agentName: r.agent_name || null, parentId: r.parent_conversation_id || parents.get(r.conversation_id) || null, nestingDepth: typeof r.nesting_depth === 'number' ? r.nesting_depth : null,
+      notFullyIdle: Boolean(r.not_fully_idle), killed: Boolean(r.killed), groupId: r.group_id || null, lastModifiedTime: r.last_modified_time || null }];
+  }));
+}, () => new Map());
+export const resolveProjectName = ({ projectId, workspaceUri } = {}, projectsMap) => (projectId && projectsMap?.get(projectId)) || workspaceName(workspaceUri) || null;

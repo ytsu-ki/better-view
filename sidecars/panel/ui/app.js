@@ -1,1574 +1,598 @@
-// Better View v0.7.0 UI — Aurora Glass theme, concentric weekly/5h dual quota rings,
-// bottom-left quick /compact control with 2-click safety confirm, and in-place DOM patching.
-// All transcript text goes through textContent. Bilingual (zh/en), synced with server state.lang.
-
+// Better View v0.9.1 UI — Aurora Glass 2.0, zero-flash hydration, keyed in-place DOM morphing,
+// 1-click cross-session alert triage, progressive subagent rollup, Esc keyboard nav & bilingual state.
 const $ = (id) => document.getElementById(id);
-const SVG = 'http://www.w3.org/2000/svg';
-
-function h(tag, attrs = {}, ...kids) {
-  const el = tag.startsWith('svg:') ? document.createElementNS(SVG, tag.slice(4)) : document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === 'class') el.setAttribute('class', v);
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v);
-  }
+const setText = (el, v) => { const s = v == null ? '' : String(v); if (el.textContent !== s) el.textContent = s; };
+const setCls = (el, c) => { if (el.className !== c) el.className = c; };
+const cls = (...a) => a.filter(Boolean).join(' ');
+function h(sel, a, ...kids) {
+  const [tag, ...c] = sel.split('.'), el = document.createElement(tag);
+  if (c.length) el.className = c.join(' ');
+  if (a && typeof a === 'object' && !(a instanceof Node) && !Array.isArray(a)) {
+    for (const [k, v] of Object.entries(a)) if (v != null && v !== false) k === 'class' ? (el.className = cls(el.className, v)) : k.startsWith('on') ? (el[k] = v) : el.setAttribute(k, v);
+  } else if (a != null && a !== false && a !== '') kids.unshift(a);
   for (const kid of kids.flat()) if (kid != null && kid !== false && kid !== '') el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   return el;
 }
+const card = (key, title, aside, ...body) => h('section.card', { 'data-key': key }, h('div.card-h', h('h2', title), aside), ...body);
 
-// ---------- language ----------
+// ---------- keyed in-place DOM morphing & delegated tooltip ----------
+const tip = $('tip'), tipMap = new WeakMap();
+let tipOwner = null;
+const hideTip = () => { tipOwner = null; tip.style.display = 'none'; };
+const setTip = (el, val) => (val ? (tipMap.set(el, val), el.dataset.tip = '1') : (tipMap.delete(el), delete el.dataset.tip, tipOwner === el && hideTip()), el);
+const renderTip = (el) => { const val = tipMap.get(el); if (!val) return hideTip(); const c = typeof val === 'function' ? val() : val; tip.classList.toggle('rich', c instanceof Node); c instanceof Node ? tip.replaceChildren(c) : (tip.textContent = c); };
+function showTip(el, x, y, below = 14) {
+  if (!tipMap.has(el)) return hideTip();
+  if (tipOwner !== el || tip.style.display === 'none') renderTip(el);
+  tipOwner = el; tip.style.display = 'block';
+  tip.style.left = `${Math.max(8, Math.min(x + 12, innerWidth - tip.offsetWidth - 8))}px`;
+  tip.style.top = `${y + below + tip.offsetHeight > innerHeight - 8 ? Math.max(8, y - tip.offsetHeight - 10) : y + below}px`;
+}
+document.addEventListener('pointermove', (e) => { const el = e.target?.closest?.('[data-tip]'); el && tipMap.has(el) ? showTip(el, e.clientX, e.clientY) : tipOwner && hideTip(); });
+document.addEventListener('focusin', (e) => { const el = e.target?.closest?.('[data-tip]'); if (el && tipMap.has(el) && el.matches(':focus-visible, :has(:focus-visible)')) { const r = el.getBoundingClientRect(); showTip(el, r.left, r.bottom, 6); } });
+document.addEventListener('pointerleave', hideTip);
+document.addEventListener('focusout', hideTip);
+document.addEventListener('scroll', hideTip, true);
+
+function morphChildren(parent, nextList) {
+  const keyed = new Map(), unkeyed = [], used = new Set();
+  for (const ch of [...parent.childNodes]) { const k = ch.nodeType === 1 ? ch.dataset?.key : null; k ? keyed.set(k, ch) : unkeyed.push(ch); }
+  let ui = 0, ref = parent.firstChild;
+  for (const next of nextList) {
+    const k = next.nodeType === 1 ? next.dataset?.key : null;
+    let cur = k ? keyed.get(k) || null : null;
+    while (!k && !cur && ui < unkeyed.length) { const c = unkeyed[ui++]; if (c.nodeType === next.nodeType && (c.nodeType !== 1 || c.tagName === next.tagName)) cur = c; }
+    if (cur) {
+      used.add(cur);
+      if (cur.nodeType === 3) { if (cur.nodeValue !== next.nodeValue) cur.nodeValue = next.nodeValue; }
+      else if (cur.nodeType === 1) {
+        const keepRise = cur.classList.contains('rise') && cur.getAnimations?.().some((a) => a.playState === 'running');
+        for (let i = cur.attributes.length - 1; i >= 0; i--) { const n = cur.attributes[i].name; if (!next.hasAttribute(n) && !(keepRise && n === 'style')) cur.removeAttribute(n); }
+        for (const a of next.attributes) { const v = keepRise && a.name === 'class' ? cls(a.value, 'rise') : a.value; if (cur.getAttribute(a.name) !== v) cur.setAttribute(a.name, v); }
+        cur.onclick = next.onclick || null; cur.onkeydown = next.onkeydown || null;
+        tipMap.has(next) ? tipMap.set(cur, tipMap.get(next)) : (tipMap.delete(cur), tipOwner === cur && hideTip());
+        morphChildren(cur, [...next.childNodes]);
+      }
+      cur !== ref ? parent.insertBefore(cur, ref) : (ref = ref.nextSibling);
+    } else parent.insertBefore(next, ref);
+  }
+  for (const ch of [...parent.childNodes]) if (!used.has(ch) && !nextList.includes(ch)) ch.remove();
+}
+
+// ---------- language, formatters & unified tables ----------
 let LANG = /^zh/i.test(navigator.language || '') ? 'zh' : 'en';
 const L = (zh, en) => (LANG === 'en' ? en : zh);
 const T = (pair) => (Array.isArray(pair) ? L(pair[0], pair[1]) : pair);
-function setDocLang() { document.documentElement.lang = LANG === 'en' ? 'en' : 'zh'; }
+const setDocLang = () => { document.documentElement.lang = LANG === 'en' ? 'en' : 'zh'; };
 setDocLang();
-
-// ---------- formatting ----------
 const fmtDur = (ms) => {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
-  const hr = Math.floor(m / 60);
-  if (hr < 48) return `${hr}h ${String(m % 60).padStart(2, '0')}m`;
-  return `${Math.floor(hr / 24)}d`;
+  const s = Math.floor(ms / 1000), m = Math.floor(s / 60), hr = Math.floor(m / 60);
+  return s < 60 ? `${s}s` : m < 60 ? `${m}m ${String(s % 60).padStart(2, '0')}s` : hr < 48 ? `${hr}h ${String(m % 60).padStart(2, '0')}m` : `${Math.floor(hr / 24)}d`;
 };
-const ago = (ms) => L(`${fmtDur(ms)}前`, `${fmtDur(ms)} ago`);
 const fmtTok = (n) => (n == null ? '?' : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
-const pct = (f) => `${Math.round(f * 100)}%`;
-const clock = (t) => (Number.isFinite(t) ? new Date(t).toTimeString().slice(0, 5) : '');
-
-const TOOL = {
-  run_command: ['命令', 'Command'], read_file: ['读取', 'Read'], view_file: ['读取', 'Read'], edit_file: ['编辑', 'Edit'],
-  write_file: ['写入', 'Write'], write_to_file: ['写入', 'Write'], replace_file_content: ['编辑', 'Edit'],
-  multi_replace_file_content: ['编辑', 'Edit'], search_web: ['搜索', 'Search'], manage_task: ['任务', 'Task'],
-  ask_question: ['提问', 'Question'], manage_subagents: ['团队', 'Team'], invoke_subagent: ['派出', 'Dispatch'],
-  send_message: ['发消息', 'Message'], schedule: ['计划', 'Schedule'], webview_browser: ['浏览器', 'Browser'],
-  swarm: ['蜂群', 'Swarm'], call_mcp_tool: ['MCP', 'MCP'], list_dir: ['目录', 'List'],
-  grep_search: ['检索', 'Search'], find_by_name: ['查找', 'Find'],
-  enter_plan_mode: ['规划', 'Plan'], exit_plan_mode: ['结束规划', 'Exit Plan'],
+const pct = (f) => `${Math.round(f * 100)}%`, clock = (t) => (Number.isFinite(t) ? new Date(t).toTimeString().slice(0, 5) : ''), sinceSpan = (t) => h('span.num', { 'data-since': t }, fmtDur(now() - t));
+const TOOL_ALIAS = { view_file: 'read_file', write_to_file: 'write_file', replace_file_content: 'edit_file', multi_replace_file_content: 'edit_file' };
+const TOOLS = {
+  run_command: ['命令', 'Command', '运行命令', 'Running a command'], read_file: ['读取', 'Read', '读取文件', 'Reading a file'],
+  edit_file: ['编辑', 'Edit', '编辑文件', 'Editing a file'], write_file: ['写入', 'Write', '写入文件', 'Writing a file'],
+  search_web: ['搜索', 'Search', '搜索网页', 'Searching the web'], manage_task: ['任务', 'Task', '管理后台任务', 'Managing a background task'],
+  ask_question: ['提问', 'Question', '向你提问', 'Asking you'], manage_subagents: ['团队', 'Team', '管理团队', 'Managing the team'],
+  invoke_subagent: ['派出', 'Dispatch', '派出子 agent', 'Dispatching a subagent'], send_message: ['发消息', 'Message', '发送消息', 'Sending a message'],
+  schedule: ['计划', 'Schedule'], webview_browser: ['浏览器', 'Browser', '操作内置浏览器', 'Using the browser'],
+  swarm: ['蜂群', 'Swarm', '协调蜂群', 'Coordinating swarm'], swarm_wait: ['待命', 'Standby', '等待消息唤醒', 'Waiting for message'],
+  post_message: ['发帖', 'Post', '发送协作消息', 'Posting update'], read_board: ['看板', 'Board', '读取协作看板', 'Reading board'],
+  run_workflow: ['工作流', 'Workflow', '执行工作流', 'Running workflow'], call_mcp_tool: ['MCP', 'MCP', '调用 MCP 工具', 'Calling MCP tool'],
+  list_dir: ['目录', 'List'], grep_search: ['检索', 'Search', '检索代码', 'Searching codebase'],
+  find_by_name: ['查找', 'Find'], enter_plan_mode: ['规划', 'Plan'], exit_plan_mode: ['结束规划', 'Exit Plan'],
 };
-const toolName = (t) => (TOOL[t] ? T(TOOL[t]) : t || L('工具', 'Tool'));
-const VERB = {
-  run_command: ['运行命令', 'Running a command'], read_file: ['读取文件', 'Reading a file'], view_file: ['读取文件', 'Reading a file'],
-  write_file: ['写入文件', 'Writing a file'], write_to_file: ['写入文件', 'Writing a file'], edit_file: ['编辑文件', 'Editing a file'],
-  replace_file_content: ['编辑文件', 'Editing a file'], multi_replace_file_content: ['编辑文件', 'Editing a file'],
-  search_web: ['搜索网页', 'Searching the web'], invoke_subagent: ['派出子 agent', 'Dispatching a subagent'],
-  send_message: ['发送消息', 'Sending a message'], manage_task: ['管理后台任务', 'Managing a background task'],
-  ask_question: ['向你提问', 'Asking you'], manage_subagents: ['管理团队', 'Managing the team'],
-  webview_browser: ['操作内置浏览器', 'Using the browser'], swarm: ['协调蜂群', 'Coordinating swarm'],
-  call_mcp_tool: ['调用 MCP 工具', 'Calling MCP tool'], grep_search: ['检索代码', 'Searching codebase'],
-};
-
-const PHASE = {
-  THINKING: { label: ['思考中', 'Thinking'], cls: 'run', icon: '✦' },
-  TOOL_RUNNING: { label: ['执行中', 'Running'], cls: 'run', icon: '✦' },
-  WAITING_USER: { label: ['等你回复', 'Waiting'], cls: 'wait', icon: '?' },
-  BG_TASK: { label: ['后台任务', 'Background'], cls: 'run', icon: '⟳' },
-  IDLE: { label: ['空闲', 'Idle'], cls: '', icon: '✓' },
-};
+const toolName = (t) => { const v = TOOLS[TOOL_ALIAS[t] || t]; return v ? L(v[0], v[1]) : t || L('工具', 'Tool'); };
+const toolVerb = (t) => { const v = TOOLS[TOOL_ALIAS[t] || t]; return v?.[2] ? L(v[2], v[3]) : L(`调用${toolName(t)}`, `Calling ${toolName(t)}`); };
+const PHASE = { THINKING: [['思考中', 'Thinking'], '✦'], TOOL_RUNNING: [['执行中', 'Running'], '✦'], WAITING_USER: [['需要决策', 'Needs you'], '?'], BG_TASK: [['后台任务', 'Background'], '⟳'], IDLE: [['空闲', 'Idle'], '✓'] };
 const LEVEL = {
-  WAITING: { label: ['等你操作', 'Needs you'], icon: '?', cls: 'wait' },
-  SLOW: { label: ['比平时慢', 'Slower'], icon: '⚠', cls: 'slow' },
-  STALLED: { label: ['疑似卡住', 'Looks stuck'], icon: '⚠', cls: 'stall' },
-  RUNAWAY: { label: ['循环暴走', 'Runaway'], icon: '🔥', cls: 'stall' },
-  HALTED: { label: ['已停止 · 未完成', 'Stopped'], icon: '■', cls: 'stall' },
-  DEAD: { label: ['服务已退出', 'Service exited'], icon: '✕', cls: 'stall' },
-  STOPPED: { label: ['已停止', 'Stopped'], icon: '■', cls: '' },
+  WAITING: [['需要操作', 'Needs you'], ['等你', 'needs you'], '?', 'wait', 's-run', 3],
+  QUOTA: [['额度已耗尽', 'Quota exhausted'], ['用尽', '0%'], '!', 'stall', 's-err', 4],
+  HALTED: [['任务中断', 'Stopped'], ['中断', 'stopped'], '■', 'stall', 's-err', 4],
+  DEAD: [['服务已退出', 'Service exited'], ['退出', 'exited'], '✕', 'stall', 's-err', 5],
+  STOPPED: [['已停止', 'Stopped'], ['已停止', 'stopped'], '■', '', 's-idle', 1],
 };
-const levelLabel = (lv) => T(LEVEL[lv].label);
-const ALERT = new Set(['STALLED', 'HALTED', 'DEAD', 'RUNAWAY']);
-const RANK = { DEAD: 5, HALTED: 4, STALLED: 4, RUNAWAY: 4, WAITING: 3, SLOW: 2, STOPPED: 1 };
-const levelOf = (r) => (r?.verdict && LEVEL[r.verdict.level] ? r.verdict.level : null);
-
 const STATUS = {
   DONE: ['✓', 's-ok', ['完成', 'Done']], ERROR: ['✕', 's-err', ['出错', 'Error']], RUNNING: ['◐', 's-run', ['运行中', 'Running']],
   BACKGROUND: ['⟳', 's-run', ['后台运行', 'In background']], CANCELED: ['⊘', 's-idle', ['已取消', 'Canceled']],
-  KILLED: ['⊘', 's-idle', ['已终止', 'Killed']], ORPHANED: ['⊘', 's-err', ['服务重启后中断', 'Cut off by restart']],
-  UNFINISHED: ['⊘', 's-err', ['未完成（已停止）', 'Unfinished']],
+  KILLED: ['⊘', 's-idle', ['已归档', 'Archived']], ORPHANED: ['⊘', 's-err', ['服务重启后中断', 'Cut off by restart']], UNFINISHED: ['⊘', 's-err', ['未完成（已停止）', 'Unfinished']],
 };
 const FAMILY = { lead: ['协调', 'Lead'], explore: ['调研', 'Explore'], build: ['实现', 'Build'], review: ['审查', 'Review'] };
-const YOU = () => L('你的会话', 'Your conversation');
-const agentLabel = (m) => (m.team.depth === 0 ? YOU() : m.team.name);
+const CK_STATE = { done: ['已完成', 'Done'], doing: ['进行中', 'In progress'], next: ['下一项', 'Next'], todo: ['未开始', 'Not started'], dropped: ['已放弃', 'Dropped'] };
+const ALERT = new Set(['QUOTA', 'HALTED', 'DEAD']), OTHER_ALERT = new Set(['WAITING', 'QUOTA', 'HALTED', 'DEAD']);
+const levelOf = (r) => (r?.verdict && LEVEL[r.verdict.level] ? r.verdict.level : null), levelLabel = (lv) => T(LEVEL[lv][0]), levelRank = (lv) => LEVEL[lv]?.[5] || 0;
+const isNoiseStep = (s) => s.kind === 'tool' && (/^(update_focus|update_steps|mcp_better-view_view_open)$/.test(s.tool) || (s.tool === 'call_mcp_tool' && /^better-view_view:open\b/.test(s.brief || '')));
+const agentLabel = (m) => (m.team.depth === 0 ? L('你的会话', 'Your conversation') : m.team.name);
 
-const META_TOOLS = new Set(['update_focus', 'update_steps']);
-const isNoiseStep = (s) => s.kind === 'tool' && (
-  META_TOOLS.has(s.tool)
-  || s.tool === 'mcp_better-view_view_open'
-  || (s.tool === 'call_mcp_tool' && /^better-view_view:open\b/.test(s.brief || ''))
-);
-
-// ---------- state ----------
-let state = null;
-let skew = 0;
-let byId = new Map();
-const runCache = new Map(); // LRU cache of recently viewed runs so switching back renders immediately
-let selected = null;
-let manualAt = null;
-let manualFocusId = null;
-let lastFocus = null;
-let detailId = null;
-let requestedFocus = null;
-const open = new Set();
+// ---------- state, motion, cosmos aura & keyboard nav ----------
+let state = null, skew = 0, byId = new Map(), selected = null, pinnedId = null, lastFocus = null, detailId = null;
+let lastScreen = null, booted = false, gotState = false, lastError = '', held = null, fresh = true, pendingBurst = false;
+let toastTimer = null, pulseSig = '', lastCosmosMood = '', cosmosTimer = null, loadTimer = null, lastChipsSig = '', ctxDom = null;
+const runCache = new Map(), open = new Set(), last = new Map(), screenInitial = new Set();
 const now = () => Date.now() + skew;
-const PARAMS = new URLSearchParams(location.search);
-const TOKEN = PARAMS.get('token');
-if (PARAMS.has('embed') || /\/(sidebar|aux)\/?$/.test(location.pathname) || window.parent !== window) document.documentElement.dataset.embed = '1';
-const HOST_CONV = /^[0-9a-f-]{36}$/.test(PARAMS.get('conversationId') || '') ? PARAMS.get('conversationId') : null;
+const changed = (k, v) => { const had = last.has(k), p = last.get(k); last.set(k, v); return had && p !== v; };
+const rose = (k, v) => { const p = last.get(k); last.set(k, v); return p != null && v > p; };
+const toggle = (k) => () => { open.has(k) ? open.delete(k) : open.add(k); render(); };
+const showToast = (msg) => { setText($('toast'), msg); $('toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2500); };
 
-window.addEventListener('message', (e) => {
-  if (e.source !== window.parent || e.data?.type !== 'theme-change') return;
-  const theme = e.data.payload?.theme;
-  if (theme === 'dark' || theme === 'light') document.documentElement.dataset.theme = theme;
-});
-
-// ---------- toast & 2-click confirm ----------
-const toastEl = $('toast');
-let toastTimer = null;
-function showToast(msg) {
-  toastEl.textContent = msg;
-  toastEl.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2500);
-}
-let confirmKey = null;
-let confirmTimer = null;
-function armConfirm(key) {
-  confirmKey = key;
-  clearTimeout(confirmTimer);
-  confirmTimer = setTimeout(() => { confirmKey = null; render(); }, 4000);
-  render();
-}
-
-// Per-conversation quick-compact progress state (clears once compactions increases or timeout)
-const compacting = new Map(); // convId -> { beforeCount, timer }
-
-async function copyText(text) {
-  try {
-    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
-  } catch { /* fallback below */ }
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch { ok = false; }
-  ta.remove();
-  return ok;
-}
-
-// ---------- tooltip ----------
-const tip = $('tip');
-let tipOwner = null;
-function showTip(el, content, x, y, below = 14) {
-  if (tipOwner !== el || tip.style.display === 'none') {
-    const c = typeof content === 'function' ? content() : content;
-    tip.classList.toggle('rich', c instanceof Node);
-    if (c instanceof Node) tip.replaceChildren(c);
-    else tip.textContent = c;
-  }
-  tipOwner = el;
-  tip.style.display = 'block';
-  tip.style.left = `${Math.max(8, Math.min(x + 12, innerWidth - tip.offsetWidth - 8))}px`;
-  const th = tip.offsetHeight;
-  tip.style.top = `${y + below + th > innerHeight - 8 ? Math.max(8, y - th - 10) : y + below}px`;
-}
-function hideTip() { tipOwner = null; tip.style.display = 'none'; }
-const tips = new WeakMap();
-let pointer = null;
-function attachTip(el, text) {
-  if (!text) return el;
-  const had = tips.has(el);
-  tips.set(el, text);
-  if (!had) {
-    el.addEventListener('mousemove', (e) => { pointer = [e.clientX, e.clientY]; const t = tips.get(el); if (t) showTip(el, t, e.clientX, e.clientY); });
-    el.addEventListener('mouseleave', hideTip);
-    el.addEventListener('focusin', () => { if (el.matches(':focus-visible, :has(:focus-visible)')) { pointer = null; const t = tips.get(el); const r = el.getBoundingClientRect(); if (t) showTip(el, t, r.left, r.bottom, 6); } });
-    el.addEventListener('focusout', hideTip);
-  }
-  return el;
-}
-
-// ---------- motion ----------
-const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
-const calm = () => REDUCED.matches;
-if (PARAMS.get('frames') === 'timer') window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
-
-const tweens = new Map();
-const easeOut = (x) => 1 - (1 - x) ** 3;
-function tweenAt(s, t = performance.now()) {
-  const x = (t - s.t0 - s.delay) / s.dur;
-  return x >= 1 ? s.to : x <= 0 ? s.from : s.from + (s.to - s.from) * easeOut(x);
-}
-function tween(key, to, { from = 0, dur = 760, delay = 0 } = {}) {
-  const t = performance.now();
-  let s = tweens.get(key);
-  if (!s) tweens.set(key, (s = { from: calm() ? to : from, to, t0: t, dur, delay }));
-  else if (s.to !== to) Object.assign(s, { from: calm() ? to : tweenAt(s, t), to, t0: t, dur, delay: 0 });
-  return s;
-}
-const gliding = new Set();
-let frame = 0;
-function step() {
-  frame = 0;
-  const t = performance.now();
-  for (const g of gliding) {
-    if (!g.el.isConnected) { gliding.delete(g); continue; }
-    const v = tweenAt(g.s, t);
-    g.apply(g.el, v);
-    if (v === g.s.to) gliding.delete(g);
-  }
-  if (gliding.size) frame = requestAnimationFrame(step);
-}
-function glide(el, key, to, apply, opts) {
-  const s = tween(key, to, opts);
-  const v = tweenAt(s);
-  apply(el, v);
-  if (v !== s.to) { gliding.add({ el, s, apply }); frame ||= requestAnimationFrame(step); }
-  return el;
-}
-
-const shots = new Map();
-function fx(el, key, cls, fire = false, { delay = 0, dur = 650 } = {}) {
-  if (!el || calm()) return el;
-  const t = performance.now();
-  if (fire) shots.set(key, { at: t + delay, end: t + delay + dur });
-  const s = shots.get(key);
-  if (!s) return el;
-  if (t > s.end) { shots.delete(key); return el; }
-  el.classList.add(cls);
-  el.style.setProperty('--d', `${Math.round(s.at - t)}ms`);
-  return el;
-}
-
-const last = new Map();
-function changed(key, v) { const had = last.has(key), p = last.get(key); last.set(key, v); return had && p !== v; }
-function rose(key, v) { const p = last.get(key); last.set(key, v); return p != null && v > p; }
-const seen = new Set();
-let fresh = true;
-function arrived(key) { const n = !seen.has(key); seen.add(key); return n && !fresh; }
-function syncLoops() {
-  for (const a of document.getAnimations?.() || []) if (a.startTime !== 0 && a.effect?.getTiming?.().iterations === Infinity) a.startTime = 0;
-}
-
-const fxLayer = document.body.appendChild(h('div', { class: 'fx', 'aria-hidden': 'true' }));
-const afterRender = [];
-function burst(el, n = 12) {
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)'), calm = () => REDUCED.matches;
+const fxLayer = document.body.appendChild(h('div.fx', { 'aria-hidden': 'true' }));
+function burst(el, n = 14) {
   if (calm() || !el?.isConnected || !fxLayer.animate) return;
-  const r = el.getBoundingClientRect();
-  if (!r.width) return;
-  const css = getComputedStyle(document.documentElement);
-  const colors = ['--l0', '--l1', '--l2', '--l3'].map((v) => css.getPropertyValue(v).trim());
+  const r = el.getBoundingClientRect(); if (!r.width) return;
+  const css = getComputedStyle(document.documentElement), colors = ['--l0', '--l1', '--l2', '--l3'].map((v) => css.getPropertyValue(v).trim());
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   for (let i = 0; i < n; i++) {
-    const p = fxLayer.appendChild(h('i', { style: `left:${cx - 2.5}px;top:${cy - 2.5}px;background:${colors[i % colors.length]};${i % 3 ? '' : 'border-radius:50%'}` }));
-    const a = (i / n) * 2 * Math.PI + Math.random() * 0.6;
-    const d = 18 + Math.random() * 26;
-    const dx = Math.cos(a) * d * 1.2, dy = Math.sin(a) * d - 8;
-    const spin = (Math.random() * 2 - 1) * 240;
-    const done = () => p.remove();
-    p.animate([
-      { transform: 'translate(0,0) rotate(0deg) scale(.6)', opacity: 1 },
-      { transform: `translate(${dx}px,${dy}px) rotate(${spin / 2}deg) scale(1)`, opacity: 1, offset: 0.55 },
-      { transform: `translate(${dx * 1.1}px,${dy + 14}px) rotate(${spin}deg) scale(.5)`, opacity: 0 },
-    ], { duration: 850 + Math.random() * 260, easing: 'cubic-bezier(.15,.7,.35,1)' }).finished.then(done, done);
+    const p = fxLayer.appendChild(h('i', { style: `left:${cx - 2.5}px;top:${cy - 2.5}px;background:${colors[i % 4]};${i % 3 ? '' : 'border-radius:50%'}` }));
+    const a = (i / n) * 6.28 + Math.random() * 0.6, d = 18 + Math.random() * 26, dx = Math.cos(a) * d * 1.2, dy = Math.sin(a) * d - 8, sp = (Math.random() * 2 - 1) * 240;
+    p.animate([{ transform: 'scale(.6)', opacity: 1 }, { transform: `translate(${dx}px,${dy}px) rotate(${sp / 2}deg)`, opacity: 1, offset: 0.55 }, { transform: `translate(${dx * 1.1}px,${dy + 14}px) rotate(${sp}deg) scale(.5)`, opacity: 0 }], { duration: 850 + Math.random() * 260, easing: 'cubic-bezier(.15,.7,.35,1)' }).finished.finally(() => p.remove());
   }
 }
-
-let pulseSig = '';
-function heartbeat(s) {
-  const sig = JSON.stringify((s.runs || []).map((r) => [r.id, r.lastActivityAt, r.phase, r.checklist?.done]));
-  if (sig === pulseSig) return;
-  pulseSig = sig;
-  const dot = $('conn').firstElementChild;
-  if (!dot || calm()) return;
-  dot.classList.remove('beat');
-  void dot.offsetWidth;
-  dot.classList.add('beat');
-}
-
-// ---------- state-gated cosmic aura & hidden-frame animation pause ----------
-let lastCosmosMood = '';
-let cosmosTimer = null;
-function setCosmos(mode, autoClearMs = 0) {
-  clearTimeout(cosmosTimer);
-  cosmosTimer = null;
-  document.documentElement.dataset.cosmos = mode;
-  if (autoClearMs > 0) {
-    cosmosTimer = setTimeout(() => {
-      cosmosTimer = null;
-      if (document.documentElement.dataset.cosmos === mode) document.documentElement.dataset.cosmos = 'off';
-    }, autoClearMs);
-  }
-}
+const setCosmos = (mode, ms = 0) => {
+  clearTimeout(cosmosTimer); cosmosTimer = null; document.documentElement.dataset.cosmos = mode;
+  if (ms > 0) cosmosTimer = setTimeout(() => { cosmosTimer = null; if (document.documentElement.dataset.cosmos === mode) document.documentElement.dataset.cosmos = 'off'; }, ms);
+};
 function syncCosmos(mood = 'idle') {
-  const root = document.documentElement;
-  root.dataset.mood = mood;
-  if (document.hidden || calm()) {
-    lastCosmosMood = mood;
-    return setCosmos('off');
-  }
-  const prev = lastCosmosMood;
-  lastCosmosMood = mood;
+  document.documentElement.dataset.mood = mood;
+  if (document.hidden || calm()) { lastCosmosMood = mood; return setCosmos('off'); }
+  const prev = lastCosmosMood; lastCosmosMood = mood;
   if (mood === prev) return;
-  const isRun = mood === 'run' || mood === 'wait';
-  const wasRun = prev === 'run' || prev === 'wait' || prev === 'slow';
-  if (isRun) setCosmos('run', 7000);
-  else if (mood === 'done' && wasRun) setCosmos('done', 4400);
-  else setCosmos('off'); // idle, stall, slow, or cold-boot done: zero ambient motion
+  const next = mood === 'run' || mood === 'wait' ? 'run' : mood === 'done' && /^(run|wait|slow)$/.test(prev) ? 'done' : 'off';
+  setCosmos(next, next === 'run' ? 7000 : next === 'done' ? 4400 : 0);
 }
-function syncVisibility() {
-  const root = document.documentElement;
-  if (document.hidden) {
-    root.dataset.hidden = '1';
-    setCosmos('off');
-  } else {
-    delete root.dataset.hidden;
-  }
-}
+const syncVisibility = () => { if (document.hidden) { document.documentElement.dataset.hidden = '1'; setCosmos('off'); } else delete document.documentElement.dataset.hidden; };
 document.addEventListener('visibilitychange', syncVisibility);
 REDUCED.addEventListener?.('change', () => { if (calm()) setCosmos('off'); });
 syncVisibility();
-
 function go(update, dir = 'fade') {
-  if (calm() || !document.startViewTransition || document.hidden) { update(); return; }
-  const root = document.documentElement;
-  root.dataset.nav = dir;
+  if (calm() || !document.startViewTransition || document.hidden) return update();
+  const root = document.documentElement; root.dataset.nav = dir;
   const clear = () => { if (root.dataset.nav === dir) delete root.dataset.nav; };
-  let ran = false;
-  const run = () => { if (!ran) { ran = true; update(); } };
-  try {
-    const vt = document.startViewTransition(run);
-    vt.finished.then(clear, clear);
-    setTimeout(() => { if (!ran) { vt.skipTransition(); run(); } }, 250);
-  } catch { clear(); run(); }
+  let ran = false; const run = () => { if (!ran) { ran = true; update(); } };
+  try { const vt = document.startViewTransition(run); vt.finished.then(clear, clear); setTimeout(() => { if (!ran) { vt.skipTransition(); run(); } }, 250); } catch { clear(); run(); }
 }
-
-// ---------- language switch ----------
+const selecting = () => { const s = document.getSelection?.(); return !!s && !s.isCollapsed && s.rangeCount > 0 && document.body.contains(s.anchorNode) && !tip.contains(s.anchorNode); };
+const onAct = (fn) => (e) => { if (selecting() || (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ')) return; e.preventDefault(); fn(e); };
+const openAgent = (id) => go(() => { detailId = id; render(); scrollTo(0, 0); }, 'fwd');
+const pinSession = (id) => go(() => { open.delete('others-menu'); open.delete('sess-menu'); pinnedId = id || null; selected = pinnedId; detailId = null; window.BV_HOST?.setFocus(pinnedId); render(); scrollTo(0, 0); }, id ? 'fwd' : 'back');
+$('pin-back').onclick = () => pinSession(null);
+$('sw-btn').onclick = toggle('sess-menu');
+$('conv-title').onclick = () => { if ((state?.teams?.length || 0) > 1) toggle('sess-menu')(); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) { if (open.delete('sess-menu') || open.delete('others-menu')) { e.preventDefault(); render(); } else if (detailId) { e.preventDefault(); go(() => { detailId = null; render(); }, 'back'); } else if (pinnedId) { e.preventDefault(); pinSession(null); } } });
 const langBtn = $('lang');
-langBtn.addEventListener('click', async (e) => {
-  const want = e.altKey ? 'auto' : LANG === 'zh' ? 'en' : 'zh';
-  if (want !== 'auto') go(() => { LANG = want; setDocLang(); render(); });
-  try { await saveLang(want); } catch (err) { lastError = `lang: ${err.message}`; }
-});
-async function saveLang(lang) {
-  if (window.BV_HOST) return window.BV_HOST.callTool('set_language', { lang });
-  const headers = { 'Content-Type': 'application/json', ...(TOKEN ? { 'X-Sidecar-Token': TOKEN } : {}) };
-  const res = await fetch('api/lang', { method: 'POST', headers, body: JSON.stringify({ lang }) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-}
-function renderLang() {
-  langBtn.hidden = false;
-  langBtn.textContent = LANG === 'zh' ? 'EN' : '中';
-  langBtn.title = L(`切换到 English（当前：${state?.langAuto ? '跟随 Antigravity' : '手动选择'}；按住 Option 点击恢复跟随）`,
-    `Switch to 中文 (now: ${state?.langAuto ? 'following Antigravity' : 'manual'}; Option-click to follow Antigravity)`);
-  langBtn.setAttribute('aria-label', langBtn.title);
-}
+langBtn.onclick = async (e) => { const want = e.altKey ? 'auto' : LANG === 'zh' ? 'en' : 'zh'; if (want !== 'auto') go(() => { LANG = want; setDocLang(); render(); }); try { await window.BV_HOST?.callTool('set_language', { lang: want }); } catch (err) { lastError = `lang: ${err.message}`; } };
 
-// ---------- 1. Concentric Dual-Ring Quota Cards (In-Place DOM Patching) ----------
-const WINDOW_LONG = { '5h': ['5 小时', '5h'], daily: ['每日', 'Daily'], weekly: ['每周', 'Weekly'] };
-const winLong = (w) => (WINDOW_LONG[w] ? T(WINDOW_LONG[w]) : w || '');
-
-function untilReset(iso) {
-  const ms = Date.parse(iso || '') - now();
-  if (!Number.isFinite(ms) || ms <= 0) return '';
-  const m = Math.ceil(ms / 60_000), hr = Math.floor(m / 60), d = Math.floor(hr / 24);
-  const dur = d ? `${d}d${hr % 24 ? ` ${hr % 24}h` : ''}` : hr ? `${hr}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
-  return L(`${dur}后重置`, `Resets in ${dur}`);
+// ---------- 1. Dual-Ring Quota Cards (template + quotaCardCache) ----------
+const WIN_LBL = { '5h': ['5 小时', '5h'], daily: ['每日', 'Daily'], weekly: ['每周', 'Weekly'] }, quotaSev = (rem) => (rem <= 0.1 ? 'crit' : rem <= 0.3 ? 'warn' : '');
+function fmtReset(rt, compact) {
+  const ms = (typeof rt === 'number' ? rt : Date.parse(rt || '')) - now(); if (!Number.isFinite(ms) || ms <= 0) return '';
+  if (ms < 60_000) return `${Math.ceil(ms / 1000)}s`;
+  const m = Math.floor(ms / 60_000), hr = Math.floor(m / 60), d = Math.floor(hr / 24), sp = compact ? '' : ' ';
+  return d ? `${d}d${hr % 24 ? `${sp}${hr % 24}h` : ''}` : hr ? `${hr}h${m % 60 ? `${sp}${String(m % 60).padStart(2, '0')}m` : ''}` : `${m}m`;
 }
-const bucketName = (b) => (b.window ? L(`${winLong(b.window)}额度`, `${winLong(b.window)} limit`) : b.short || b.label);
-
-function quotaSev(rem) { return rem <= 0.1 ? 'crit' : rem <= 0.3 ? 'warn' : ''; }
-function poolPalette(fullName) {
-  const isClaude = /claude|gpt/i.test(fullName || '');
-  return isClaude
-    ? { id: 'cla', out0: 'var(--cla-out-0)', out1: 'var(--cla-out-1)', in0: 'var(--cla-in-0)', in1: 'var(--cla-in-1)' }
-    : { id: 'gem', out0: 'var(--gem-out-0)', out1: 'var(--gem-out-1)', in0: 'var(--gem-in-0)', in1: 'var(--gem-in-1)' };
-}
-
 function quotaTip(f, name) {
-  const box = h('div', { class: 'qt' }, h('b', { class: 'qt-h' }, name));
-  const shown = [];
-  if (f.weekly) shown.push({ ...f.weekly, window: 'weekly' });
-  if (f.fiveHour) shown.push({ ...f.fiveHour, window: f.fiveHour.window || '5h' });
-  const list = shown.length ? shown : (f.buckets || []);
-  for (const b of list) {
-    const r = Math.max(0, 1 - (b.usedFraction ?? 0));
-    const sev = quotaSev(r);
-    const label = bucketName(b) === name ? L('额度', 'Limit') : bucketName(b);
-    box.append(h('span', {}, label), h('span', { class: `qt-v ${sev}` }, r <= 0.004 ? L('已用尽', 'Used up') : L(`剩 ${pct(r)}`, `${pct(r)} left`)));
-    const reset = r < 0.995 && untilReset(b.resetTime);
-    if (reset) box.append(h('small', {}, reset));
+  const box = h('div.qt', h('b.qt-h', name)), list = [f.weekly && { ...f.weekly, window: 'weekly' }, f.fiveHour && { ...f.fiveHour, window: f.fiveHour.window || '5h' }].filter(Boolean);
+  for (const b of list.length ? list : (f.buckets || [])) {
+    const r = Math.max(0, 1 - (b.usedFraction ?? 0)), wl = WIN_LBL[b.window] ? T(WIN_LBL[b.window]) : b.window, wn = b.window ? L(`${wl}额度`, `${wl} limit`) : b.short || b.label;
+    box.append(h('span', wn === name ? L('额度', 'Limit') : wn), h('span.qt-v', { class: quotaSev(r) }, r <= 0.004 ? L('已用尽', 'Used up') : L(`剩 ${pct(r)}`, `${pct(r)} left`)));
+    const t = fmtReset(b.resetTime); if (t) box.append(h('small', L(`${t}后重置`, `Resets in ${t}`)));
   }
   const models = (f.buckets || []).flatMap((b) => b.models || []);
-  if (models.length > 1) box.append(h('small', { class: 'qt-m' }, L(`共用：${models.join('、')}`, `Shared by ${models.join(', ')}`)));
+  if (models.length > 1) box.append(h('small.qt-m', L(`共用：${models.join('、')}`, `Shared by ${models.join(', ')}`)));
   return box;
 }
-
-const quotaCardCache = new Map(); // poolKey -> { el, nameEl, arcOut, arcIn, rowOut, rowIn, outLbl, outVal, inLbl, inVal, outDot, inDot, pal, data }
-
-function createQuotaCard(poolKey, fullName, pal) {
-  const uid = `qr-${pal.id}-${poolKey.replace(/[^a-z0-9]/gi, '')}`;
-  const defs = h('svg:defs', {},
-    h('svg:linearGradient', { id: `${uid}-o`, x1: '0%', y1: '0%', x2: '100%', y2: '100%' },
-      h('svg:stop', { offset: '0%', 'stop-color': pal.out0 }),
-      h('svg:stop', { offset: '100%', 'stop-color': pal.out1 })),
-    h('svg:linearGradient', { id: `${uid}-i`, x1: '0%', y1: '100%', x2: '100%', y2: '0%' },
-      h('svg:stop', { offset: '0%', 'stop-color': pal.in0 }),
-      h('svg:stop', { offset: '100%', 'stop-color': pal.in1 })),
-    h('svg:filter', { id: `${uid}-g`, x: '-25%', y: '-25%', width: '150%', height: '150%' },
-      h('svg:feGaussianBlur', { stdDeviation: '1.4', result: 'b' }),
-      h('svg:feMerge', {}, h('svg:feMergeNode', { in: 'b' }), h('svg:feMergeNode', { in: 'SourceGraphic' }))),
-  );
-  const arcOut = h('svg:circle', {
-    class: 'arc-out', cx: 24, cy: 24, r: 19, fill: 'none', stroke: `url(#${uid}-o)`,
-    'stroke-width': 3.7, 'stroke-linecap': 'round', pathLength: 100,
-    'stroke-dasharray': '100 200', 'stroke-dashoffset': calm() ? '0' : '100',
-    transform: 'rotate(-90 24 24)', filter: `url(#${uid}-g)`,
-  });
-  const arcIn = h('svg:circle', {
-    class: 'arc-in', cx: 24, cy: 24, r: 12.6, fill: 'none', stroke: `url(#${uid}-i)`,
-    'stroke-width': 3.7, 'stroke-linecap': 'round', pathLength: 100,
-    'stroke-dasharray': '100 200', 'stroke-dashoffset': calm() ? '0' : '100',
-    transform: 'rotate(-90 24 24)',
-  });
-  const svg = h('svg:svg', { class: 'dual-ring', viewBox: '0 0 48 48', role: 'img' },
-    defs,
-    h('svg:circle', { cx: 24, cy: 24, r: 19, fill: 'none', stroke: 'var(--track)', 'stroke-width': 3.7 }),
-    h('svg:circle', { cx: 24, cy: 24, r: 12.6, fill: 'none', stroke: 'var(--track-in)', 'stroke-width': 3.7 }),
-    arcOut, arcIn);
-
-  const nameEl = h('div', { class: 'qname' }, fullName.replace(/\s*·\s*GPT$/, ''));
-  const outDot = h('i', { class: 'qdot', style: `background:${pal.out0}` });
-  const inDot = h('i', { class: 'qdot', style: `background:${pal.in0}` });
-  const outLbl = h('span', { class: 'qlbl' });
-  const outVal = h('b', { class: 'num' });
-  const inLbl = h('span', { class: 'qlbl' });
-  const inVal = h('b', { class: 'num' });
-  const rowOut = h('div', { class: 'qrow' }, outDot, outLbl, outVal);
-  const rowIn = h('div', { class: 'qrow' }, inDot, inLbl, inVal);
-  const el = h('div', { class: 'qcard', tabindex: 0, 'data-pool': poolKey },
-    svg, h('div', { class: 'qmeta' }, nameEl, h('div', { class: 'qrows' }, rowOut, rowIn)));
-
-  const rec = { el, svg, nameEl, arcOut, arcIn, rowOut, rowIn, outLbl, outVal, inLbl, inVal, outDot, inDot, uid, pal, data: null, mounted: false };
-  attachTip(el, () => quotaTip(rec.data, rec.fullName));
-  return rec;
-}
-
-function patchQuotaCard(rec, f, fullName) {
-  rec.data = f;
-  rec.fullName = fullName;
-  rec.nameEl.textContent = fullName.replace(/\s*·\s*GPT$/, '');
-
-  // Outer ring = weekly (fallback to overall usedFraction if only single window exists)
-  const wk = f.weekly ?? (f.fiveHour ? null : { usedFraction: f.usedFraction, window: f.window });
-  // Inner ring = 5h (or daily)
-  const fh = f.fiveHour ?? null;
-
-  const wkRem = wk ? Math.max(0, 1 - (wk.usedFraction ?? 0)) : null;
-  const fhRem = fh ? Math.max(0, 1 - (fh.usedFraction ?? 0)) : null;
-  const wkSev = wkRem != null ? quotaSev(wkRem) : '';
-  const fhSev = fhRem != null ? quotaSev(fhRem) : '';
-  const worstSev = (wkSev === 'crit' || fhSev === 'crit') ? 'crit' : (wkSev === 'warn' || fhSev === 'warn') ? 'warn' : '';
-  rec.el.className = `qcard ${worstSev}`;
-
-  const applyArc = (arc, rem, sev, gradUrl, dot, baseColor) => {
-    if (rem == null) { arc.style.opacity = '0'; return; }
-    const stroke = sev === 'crit' ? 'var(--critical)' : sev === 'warn' ? 'var(--warning)' : gradUrl;
-    arc.setAttribute('stroke', stroke);
-    dot.style.background = sev === 'crit' ? 'var(--critical)' : sev === 'warn' ? 'var(--warning)' : baseColor;
-    const off = (100 - rem * 100).toFixed(2);
-    const set = () => { arc.setAttribute('stroke-dashoffset', off); arc.style.opacity = rem > 0.003 ? '1' : '0'; };
-    if (!rec.mounted && !calm()) requestAnimationFrame(() => requestAnimationFrame(set));
-    else set();
-  };
-
-  applyArc(rec.arcOut, wkRem, wkSev, `url(#${rec.uid}-o)`, rec.outDot, rec.pal.out0);
-  applyArc(rec.arcIn, fhRem, fhSev, `url(#${rec.uid}-i)`, rec.inDot, rec.pal.in0);
-  rec.mounted = true;
-
-  rec.rowOut.style.display = wkRem != null ? '' : 'none';
-  if (wkRem != null) {
-    rec.outLbl.textContent = L('周', 'Wk');
-    rec.outVal.className = `num ${wkSev}`;
-    rec.outVal.textContent = wkRem <= 0.004 ? L('用尽', '0%') : pct(wkRem);
-  }
-  rec.rowIn.style.display = fhRem != null ? '' : 'none';
-  if (fhRem != null) {
-    rec.inLbl.textContent = fh?.window === 'daily' ? L('日', '1d') : '5h';
-    rec.inVal.className = `num ${fhSev}`;
-    rec.inVal.textContent = fhRem <= 0.004 ? L('用尽', '0%') : pct(fhRem);
-  }
-  const aria = [fullName, wkRem != null && `${L('周', 'Wk')} ${pct(wkRem)}`, fhRem != null && `5h ${pct(fhRem)}`].filter(Boolean).join(' ');
-  rec.svg.setAttribute('aria-label', aria);
-}
-
+const qTpl = document.createElement('template');
+qTpl.innerHTML = `<div class="qcard" tabindex="0"><svg class="dual-ring" viewBox="0 0 48 48" role="img"><defs>
+  <linearGradient x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%"/><stop offset="100%"/></linearGradient>
+  <linearGradient x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%"/><stop offset="100%"/></linearGradient></defs>
+  <circle class="trk-out" cx="24" cy="24" r="19" fill="none" stroke="var(--track)" stroke-width="3.7"/>
+  <circle class="trk-in" cx="24" cy="24" r="12.6" fill="none" stroke="var(--track-in)" stroke-width="3.7"/>
+  <circle class="arc-out" cx="24" cy="24" r="19" fill="none" stroke-width="3.7" stroke-linecap="round" pathLength="100" stroke-dasharray="100 200" transform="rotate(-90 24 24)"/>
+  <circle class="arc-in" cx="24" cy="24" r="12.6" fill="none" stroke-width="3.7" stroke-linecap="round" pathLength="100" stroke-dasharray="100 200" transform="rotate(-90 24 24)"/>
+</svg><div class="qmeta"><div class="qname"></div><div class="qrows"><div class="qrow"><i class="qdot"></i><span class="qlbl"></span><span class="qrst num"></span><b class="num"></b></div><div class="qrow"><i class="qdot"></i><span class="qlbl"></span><span class="qrst num"></span><b class="num"></b></div></div></div></div>`;
+const quotaCardCache = new Map();
 function renderUsage() {
-  const q = state.quota || {};
-  const box = $('usage');
-  const raw = q.families || (q.buckets || []).map((b) => ({ ...b, name: b.short || b.label, buckets: [b] }));
-  // Drop unnamed pools whenever named vendor pools exist.
-  const named = raw.filter((f) => f.name);
-  const fams = named.length ? named : raw;
+  const q = state.quota || {}, box = $('usage'), raw = q.families || (q.buckets || []).map((b) => ({ ...b, name: b.short || b.label, buckets: [b] }));
+  const fams = raw.some((f) => f.name) ? raw.filter((f) => f.name) : raw;
   if (!fams.length) {
-    quotaCardCache.clear();
-    box.className = 'qgrid single';
-    box.replaceChildren(h('div', { class: 'qempty' }, state.ls?.ok
-      ? (q.error ? L('用量暂不可用', 'Usage unavailable') : L('读取额度中…', 'Loading quota…'))
-      : L('离线模式（仅本地文件）', 'Offline mode (local files only)')));
-    return;
+    quotaCardCache.clear(); setCls(box, 'qgrid single');
+    const msg = state.ls?.ok ? (q.error ? L('用量暂不可用', 'Usage unavailable') : L('读取额度中…', 'Loading quota…')) : L('离线模式（仅本地文件）', 'Offline mode (local files only)');
+    return morphChildren(box, [h('div.qempty', { 'data-key': 'qe' }, msg)]);
   }
-  box.className = `qgrid ${fams.length === 1 ? 'single' : ''}`;
-  const desired = [];
-  const activeKeys = new Set();
+  setCls(box, cls('qgrid', fams.length === 1 && 'single'));
+  const desired = [], active = new Set();
   for (const f of fams) {
-    const fullName = f.name || L('额度', 'Quota');
-    const key = fullName;
-    activeKeys.add(key);
+    const key = f.name || L('额度', 'Quota'); active.add(key);
     let rec = quotaCardCache.get(key);
     if (!rec) {
-      rec = createQuotaCard(key, fullName, poolPalette(fullName));
-      quotaCardCache.set(key, rec);
+      const p = /claude|gpt/i.test(key) ? 'cla' : 'gem', uid = `qr-${p}-${key.replace(/[^a-z0-9]/gi, '')}`, el = qTpl.content.firstElementChild.cloneNode(true);
+      el.dataset.pool = key;
+      const arcs = [el.querySelector('.arc-out'), el.querySelector('.arc-in')], trks = [el.querySelector('.trk-out'), el.querySelector('.trk-in')], rows = [...el.querySelectorAll('.qrow')];
+      [...el.querySelectorAll('linearGradient')].forEach((g, i) => { g.id = `${uid}-${i ? 'i' : 'o'}`; g.children[0].setAttribute('stop-color', `var(--${p}-${i ? 'in' : 'out'}-0)`); g.children[1].setAttribute('stop-color', `var(--${p}-${i ? 'in' : 'out'}-1)`); });
+      arcs.forEach((a) => a.setAttribute('stroke-dashoffset', calm() ? '0' : '100'));
+      rec = { el, svg: el.querySelector('svg'), nameEl: el.querySelector('.qname'), arcs, trks, rows, uid, p, mounted: false };
+      setTip(el, () => quotaTip(rec.data, rec.fullName)); quotaCardCache.set(key, rec);
     }
-    patchQuotaCard(rec, f, fullName);
-    desired.push(rec.el);
+    rec.data = f; rec.fullName = key; setText(rec.nameEl, key.replace(/\s*·\s*GPT$/, ''));
+    const wk = f.weekly ?? (f.fiveHour ? null : { usedFraction: f.usedFraction, window: f.window, resetTime: f.resetTime }), fh = f.fiveHour ?? null;
+    const sevs = [], aria = [key];
+    [[wk, 'o', 'out', L('周', 'Wk')], [fh, 'i', 'in', fh?.window === 'daily' ? L('日', '1d') : '5h']].forEach(([b, gKey, cKey, lbl], i) => {
+      const arc = rec.arcs[i], trk = rec.trks[i], row = rec.rows[i], rem = b ? Math.max(0, 1 - (b.usedFraction ?? 0)) : null;
+      row.style.display = rem != null ? '' : 'none';
+      if (rem == null) { arc.style.opacity = '0'; trk.style.opacity = '0'; trk.classList.remove('zero'); return; }
+      trk.style.opacity = '1'; trk.classList.toggle('zero', rem <= 0.003);
+      const sev = quotaSev(rem), col = sev === 'crit' ? 'var(--critical)' : sev === 'warn' ? 'var(--warning)' : null, rt = Date.parse(b.resetTime || ''), rst = fmtReset(rt, true);
+      sevs.push(sev); aria.push(`${lbl} ${rem <= 0.004 ? L('用尽', '0%') : pct(rem)}`);
+      arc.setAttribute('stroke', col || `url(#${rec.uid}-${gKey})`); row.children[0].style.background = col || `var(--${rec.p}-${cKey}-0)`;
+      setText(row.children[1], lbl); setText(row.children[2], rst); rst ? (row.children[2].dataset.reset = String(rt)) : delete row.children[2].dataset.reset;
+      setCls(row.children[3], cls('num', sev)); setText(row.children[3], rem <= 0.004 ? L('用尽', '0%') : pct(rem));
+      const set = () => { arc.setAttribute('stroke-dashoffset', (100 - rem * 100).toFixed(2)); arc.style.opacity = rem > 0.003 ? '1' : '0'; };
+      !rec.mounted && !calm() ? requestAnimationFrame(() => requestAnimationFrame(set)) : set();
+    });
+    setCls(rec.el, cls('qcard', sevs.includes('crit') ? 'crit' : sevs.includes('warn') ? 'warn' : ''));
+    const aStr = aria.join(' '); rec.mounted = true; rec.svg.setAttribute('aria-label', aStr); rec.el.setAttribute('aria-label', aStr); desired.push(rec.el);
   }
-  for (const k of [...quotaCardCache.keys()]) if (!activeKeys.has(k)) quotaCardCache.delete(k);
-  // Sync children in-place without tearing down existing SVG nodes
-  const sameOrder = box.children.length === desired.length && desired.every((el, i) => box.children[i] === el);
-  if (!sameOrder) box.replaceChildren(...desired);
+  for (const k of [...quotaCardCache.keys()]) if (!active.has(k)) quotaCardCache.delete(k);
+  if (box.children.length !== desired.length || !desired.every((el, i) => box.children[i] === el)) box.replaceChildren(...desired);
 }
 
-// ---------- task selection & focus follow fix ----------
+// ---------- 2. Selection, Header & Context Health (ensureCtxDom) ----------
 const recent = (t) => now() - (t.lastActivityAt || 0) < 3600_000;
-const teamOf = (id) => (state.teams || []).find((t) => t.memberIds.includes(id));
-
-function syncServerFocus(id) {
-  const want = id || null;
-  if (want === requestedFocus) return;
-  requestedFocus = want;
-  if (window.BV_HOST?.setFocus) return window.BV_HOST.setFocus(want);
-  if (!TOKEN && want) fetch(`api/state?focus=${encodeURIComponent(want)}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((s) => s && received(s)).catch(() => {});
-}
-
+const teamLabel = (t) => (t?.project && t?.title && t.project !== t.title ? `${t.project} / ${t.title}` : t?.title || t?.project || '');
+const shortModel = (m, dropGem = false) => String(m || '').replace(/^Claude\s+/i, '').replace(dropGem ? /^Gemini\s+4\s+/i : /^$/, '');
 function pickTeam() {
-  const teams = state.teams || [];
-  if (!teams.length) return null;
-  const f = HOST_CONV && teams.some((t) => t.memberIds.includes(HOST_CONV)) ? { id: HOST_CONV, at: 1 } : state.focus;
-  // Return to auto-follow whenever Antigravity reports a newer view time OR a tie-broken new focus id.
-  const hostSwitched = f && manualAt != null && (f.at > manualAt || (f.at === manualAt && f.id !== manualFocusId));
-  const following = manualAt == null || hostSwitched;
-  if (following) {
-    manualAt = null;
-    manualFocusId = null;
-    const t = f && teamOf(f.id);
-    if (t && `${f.id}:${f.at}` !== lastFocus) {
-      lastFocus = `${f.id}:${f.at}`;
-      selected = t.rootId;
-      detailId = f.id !== t.rootId ? f.id : null;
-    }
-    if (!selected || !teams.some((x) => x.rootId === selected)) selected = (t || teams[0]).rootId;
-    syncServerFocus(HOST_CONV || null);
-  } else {
-    syncServerFocus(selected);
+  const teams = state.teams || []; if (!teams.length) return { team: null, activeTeam: null };
+  const f = state.focus, activeTeam = f && teams.find((t) => t.memberIds.includes(f.id));
+  if (activeTeam && `${f.id}:${f.at}` !== lastFocus) {
+    const switchedTab = lastFocus != null; lastFocus = `${f.id}:${f.at}`;
+    if (switchedTab && pinnedId) { pinnedId = null; window.BV_HOST?.setFocus(null); }
+    if (!pinnedId) { selected = activeTeam.rootId; detailId = f.id !== activeTeam.rootId ? f.id : null; }
   }
-  return teams.find((t) => t.rootId === selected) || teams[0];
+  if (pinnedId && !teams.some((x) => x.rootId === pinnedId)) { pinnedId = null; window.BV_HOST?.setFocus(null); }
+  selected = pinnedId || (selected && teams.some((x) => x.rootId === selected) ? selected : (activeTeam || teams[0]).rootId);
+  return { team: teams.find((x) => x.rootId === selected) || teams[0], activeTeam };
 }
-
-function teamIcon(t) {
-  if (LEVEL[t.worst] && t.worst !== 'SLOW') return LEVEL[t.worst].icon;
-  return t.active ? '◐' : '✓';
-}
-let pickerSig = '';
-let pickerLater = false;
-function renderPicker(team) {
-  const sel = $('picker');
-  sel.setAttribute('aria-label', L('选择会话', 'Choose a conversation'));
-  const following = manualAt == null;
-  const label = (t) => `${teamIcon(t)} ${t.title}${t.isTeam ? L(`（${t.memberIds.length}）`, ` (${t.memberIds.length})`) : ''}`;
-  const opts = [
-    ['__focus', following && team ? team.title : L('◉ 回到 Antigravity 当前会话', '◉ Follow active conversation')],
-    ...(state.teams || []).slice(0, 30).map((t) => [t.rootId, label(t)]),
-  ];
-  const value = following ? '__focus' : team?.rootId;
-  const sig = JSON.stringify([opts, value]);
-  if (sig === pickerSig) return;
-  if (document.activeElement === sel) { pickerLater = true; return; }
-  pickerSig = sig;
-  pickerLater = false;
-  sel.replaceChildren(...opts.map(([v, text]) => h('option', { value: v }, text)));
-  sel.value = value;
-}
-$('picker').addEventListener('blur', () => { if (pickerLater && state) renderPicker(pickTeam()); });
-$('picker').addEventListener('change', (e) => {
-  const v = e.target.value;
-  e.target.blur();
-  go(() => {
-    if (v === '__focus') { manualAt = null; manualFocusId = null; lastFocus = null; syncServerFocus(HOST_CONV || null); }
-    else { manualAt = state.focus?.at ?? 0; manualFocusId = state.focus?.id ?? null; selected = v; detailId = null; syncServerFocus(v); }
-    open.clear();
-    render();
-  });
-});
-
-// ---------- MCP App actions ----------
-function buildDiagnosticText(r) {
-  const v = r.verdict || {};
-  return [
-    `[Better View Diagnostic]`,
-    `Conversation: ${r.title || r.id}`,
-    r.model ? `Model: ${r.model}` : null,
-    v.level ? `Status: ${v.level} (${v.title || ''})` : null,
-    ...(v.evidence || []).map((e) => `- ${e}`),
-    r.lastError?.brief ? `Last error: ${r.lastError.brief}` : null,
-    r.context?.used ? `Context: ${fmtTok(r.context.used)} / ${fmtTok(r.context.max)} (compactions: ${r.compactions || 0})` : null,
-  ].filter(Boolean).join('\n');
-}
-
-function buildHandoffPrompt(r) {
-  const edited = [...new Set((r.timeline || []).filter((s) => /edit|write|replace/.test(s.tool || '') && s.path).map((s) => s.path))].slice(0, 8);
-  return [
-    L('请承接上一会话的进度继续工作：', 'Continue the work handed off from the previous conversation:'),
-    `- ${L('原任务', 'Task')}: ${r.title || r.prompt || r.id}`,
-    r.current?.brief ? `- ${L('中断前最后一步', 'Last active step')}: ${toolName(r.current.tool)} ${r.current.brief}` : null,
-    r.lastError?.brief ? `- ${L('最近报错', 'Last error')}: ${r.lastError.brief}` : null,
-    edited.length ? `- ${L('已改动文件', 'Recently edited files')}: ${edited.join(', ')}` : null,
-    L('请先快速核对这些文件的当前状态，再继续完成剩余部分。', 'Please inspect the current state of these files and continue from where we left off.'),
-  ].filter(Boolean).join('\n');
-}
-
-async function runAction(btn, fn, okMsg) {
-  if (!btn) return;
-  btn.disabled = true;
-  try {
-    await fn();
-    if (okMsg) showToast(okMsg);
-  } catch (err) {
-    showToast(L(`操作失败：${err.message}`, `Action failed: ${err.message}`));
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function triggerQuickCompact(r) {
-  const host = window.BV_HOST;
-  if (host?.canMessage) {
-    const prev = compacting.get(r.id);
-    if (prev?.timer) clearTimeout(prev.timer);
-    const timer = setTimeout(() => { compacting.delete(r.id); render(); }, 25_000);
-    compacting.set(r.id, { beforeCount: r.compactions || 0, timer });
-    render();
-    try {
-      await host.sendMessage('/compact');
-      showToast(L('已发送 /compact，正在压缩上下文…', 'Sent /compact — compacting context…'));
-    } catch (err) {
-      console.warn('[better-view] ui/message failed:', err);
-      clearTimeout(timer);
-      compacting.delete(r.id);
-      const copied = await copyText('/compact');
-      showToast(copied ? L('直发未成功，已复制 /compact（⌘V 粘贴发送）', 'Direct send failed — copied /compact (paste to send)') : L(`发送失败：${err.message}`, `Compact failed: ${err.message}`));
-      render();
-    }
-    return;
-  }
-  const copied = await copyText('/compact');
-  showToast(copied ? L('已复制 /compact，粘贴到输入框发送即可压缩', 'Copied /compact — paste in chat to compact') : L('请在聊天框输入 /compact', 'Type /compact in chat'));
-}
-
-// ---------- pieces ----------
 function agentState(r) {
+  if (r.killed) return { icon: '⊘', cls: 's-idle', label: L('已归档', 'Archived'), short: L('归档', 'archived'), pill: '' };
   const lv = levelOf(r);
-  if (lv && lv !== 'SLOW') return { icon: LEVEL[lv].icon, cls: lv === 'WAITING' ? 's-run' : lv === 'STOPPED' ? 's-idle' : 's-err', label: levelLabel(lv), pill: LEVEL[lv].cls };
-  if (r.verdict?.waitingOn && r.turnOpen) return { icon: '◐', cls: 's-run', label: L(`等待 ${r.verdict.waitingOn} 个子 agent`, `Waiting ×${r.verdict.waitingOn}`), pill: 'run', waiting: true };
-  if (r.phase !== 'IDLE') return { icon: '◐', cls: lv === 'SLOW' ? 's-warn' : 's-run', label: lv === 'SLOW' ? levelLabel('SLOW') : PHASE[r.phase] ? T(PHASE[r.phase].label) : L('运行中', 'Running'), pill: lv === 'SLOW' ? 'slow' : 'run' };
-  if (!r.turnOpen) return { icon: '✓', cls: 's-ok', label: L('已完成', 'Done'), pill: 'done' };
-  return { icon: '○', cls: 's-idle', label: L('空闲', 'Idle'), pill: '' };
+  if (lv) return { icon: LEVEL[lv][2], cls: LEVEL[lv][4], label: levelLabel(lv), short: T(LEVEL[lv][1]), pill: LEVEL[lv][3] };
+  if (r.verdict?.waitingOn && r.turnOpen) return { icon: '◐', cls: 's-run', label: L(`等待 ${r.verdict.waitingOn} 个子 agent`, `Waiting ×${r.verdict.waitingOn}`), short: L(`等 ${r.verdict.waitingOn} 个`, `wait ×${r.verdict.waitingOn}`), pill: 'run', spin: true };
+  if (r.phase !== 'IDLE') return { icon: '◐', cls: 's-run', label: PHASE[r.phase] ? T(PHASE[r.phase][0]) : L('运行中', 'Running'), short: L('运行中', 'running'), pill: 'run', spin: true };
+  if (r.parked) return { icon: '○', cls: 's-idle', label: L('待命', 'Standby'), short: L('待命', 'standby'), pill: '' };
+  return !r.turnOpen ? { icon: '✓', cls: 's-ok', label: L('已完成', 'Done'), short: L('完成', 'done'), pill: 'done' } : { icon: '○', cls: 's-idle', label: L('空闲', 'Idle'), short: L('空闲', 'idle'), pill: '' };
 }
-
-function sinceSpan(t, live) {
-  return live ? h('span', { class: 'num', 'data-since': t }, fmtDur(now() - t)) : h('span', { class: 'num' }, fmtDur(t));
-}
-
-function shortModelName(m) {
-  return String(m || '').replace(/^Gemini\s+4\s+/i, '').replace(/^Claude\s+/i, '');
-}
-
-let lastChipsSig = '';
 function renderConvHeader(team, root, members) {
-  const st = teamStatus(team, members);
-  const pill = $('head-pill');
-  const nextCls = `pill ${st.pill}`;
-  if (pill.className !== nextCls) pill.className = nextCls;
-  const tx = pill.querySelector('.pill-tx');
-  if (tx.textContent !== st.label) tx.textContent = st.label;
-  fx(pill, `pill:${team.rootId}`, 'chg', changed(`hpill:${team.rootId}`, st.pill), { dur: 360 });
-  syncCosmos(st.pill || 'idle');
-
-  const turnStart = Number.isFinite(root?.turnStartedAt) ? root.turnStartedAt : root?.firstAt;
-  const chipsSig = JSON.stringify([LANG, team.rootId, team.isTeam, members.length, !!team.active, turnStart, root?.model, root?.effort, root?.effortJump, root?.compactions]);
-  if (chipsSig === lastChipsSig) return;
-  lastChipsSig = chipsSig;
-
-  const chips = [];
-  if (root?.model) {
-    const ef = root.effort;
-    const isJump = !!root.effortJump;
-    const isHigh = ef === 'xhigh' || ef === 'max';
-    const cls = isJump ? 'chip-sm effort-jump' : isHigh ? 'chip-sm effort-hi' : 'chip-sm';
-    const prefix = isJump || isHigh ? '⚡ ' : '';
-    const tipText = isJump
-      ? L(`思考深度升档提醒：近期常用 ${root.effortJump.from.toUpperCase()}，当前为 ${root.effortJump.to.toUpperCase()}（${root.model}），注意 5h/周额度消耗`,
-        `Thinking effort jumped from ${root.effortJump.from.toUpperCase()} to ${root.effortJump.to.toUpperCase()} (${root.model}); watch quota burn`)
-      : isHigh
-        ? L(`当前模型：${root.model}（高思考深度，消耗额度较快）`, `Model: ${root.model} (high effort burns quota faster)`)
-        : root.model;
-    chips.push(attachTip(h('span', { class: cls }, `${prefix}${shortModelName(root.model)}`), tipText));
-  }
-  if (team.isTeam) {
-    chips.push(h('span', { class: 'chip-sm num' }, L(`${members.length} agents`, `${members.length} agents`), team.active && turnStart ? [' · ', sinceSpan(turnStart, true)] : null));
-  } else if (team.active && turnStart) {
-    chips.push(h('span', { class: 'chip-sm num' }, L('已运行 ', ''), sinceSpan(turnStart, true)));
-  }
-  if (root?.compactions > 0) {
-    const cCls = root.compactions >= 3 ? 'chip-sm comp-crit' : 'chip-sm comp-warn';
-    const cTip = L(`本会话已触发 ${root.compactions} 次上下文压缩；压缩次数越多，早期细节越易衰减，建议适时新建交接会话`,
-      `${root.compactions} compaction(s) in this session; repeated compactions increase context rot — consider a fresh handoff`);
-    chips.push(attachTip(h('span', { class: cCls }, L(`↻ 已压缩 ${root.compactions} 次`, `↻ Compacted ×${root.compactions}`)), cTip));
-  }
-  $('meta-chips').replaceChildren(...chips);
+  const worst = members.filter((m) => !m.killed && levelOf(m)).sort((a, b) => levelRank(levelOf(b)) - levelRank(levelOf(a)))[0];
+  const st = worst ? { label: levelLabel(levelOf(worst)), pill: LEVEL[levelOf(worst)][3] }
+    : team.active ? { label: L('运行中', 'Running'), pill: 'run' }
+    : root?.turnOpen ? { label: L('空闲', 'Idle'), pill: '' } : { label: L('已完成', 'Done'), pill: 'done' };
+  const lbl = teamLabel(team), pill = $('head-pill'), start = Number.isFinite(root?.turnStartedAt) ? root.turnStartedAt : root?.firstAt;
+  setText($('conv-title'), lbl); $('conv-title').title = lbl;
+  setCls(pill, cls('pill', st.pill)); setText(pill.querySelector('.pill-tx'), st.label); syncCosmos(st.pill || 'idle');
+  const sig = `${LANG}|${team.rootId}|${team.isTeam}|${members.length}|${!!team.active}|${start}|${root?.model}|${root?.compactions}`;
+  if (sig === lastChipsSig) return;
+  lastChipsSig = sig;
+  $('meta-chips').replaceChildren(...[
+    root?.model && setTip(h('span.chip-sm', shortModel(root.model, true)), root.model),
+    team.isTeam ? h('span.chip-sm.num', `${members.length} agents`, team.active && start ? [' · ', sinceSpan(start)] : null) : team.active && start && h('span.chip-sm.num', L('已运行 ', ''), sinceSpan(start)),
+    root?.compactions > 0 && setTip(h('span.chip-sm', { class: root.compactions >= 3 ? 'comp-crit' : 'comp-warn' }, L(`↻ 已压缩 ${root.compactions} 次`, `↻ Compacted ×${root.compactions}`)),
+      L(`本会话已触发 ${root.compactions} 次上下文压缩；压缩次数越多，早期细节越易衰减，建议适时新建交接会话`, `${root.compactions} compaction(s) in this session; repeated compactions increase context rot — consider a fresh handoff`)),
+  ].filter(Boolean));
 }
-
-// ---------- 4. Context Health Card (In-Place Patching + Bottom-Left Quick Compact) ----------
-const severity = (f) => (f >= 0.9 ? 'crit' : f >= 0.7 ? 'warn' : 'ok');
-const SOURCES = [
-  { match: /^system prompt$/i, cls: 'seg-sys', label: ['系统', 'System'] },
-  { match: /^tools$/i, cls: 'seg-tools', label: ['工具', 'Tools'] },
-  { match: /^chat messages$/i, cls: 'seg-msgs', label: ['对话', 'Messages'] },
-];
-const OTHER = { cls: 'seg-other', label: ['其他', 'Other'] };
+const SOURCES = [[/^system prompt$/i, 'seg-sys', ['系统', 'System']], [/^tools$/i, 'seg-tools', ['工具', 'Tools']], [/^chat messages$/i, 'seg-msgs', ['对话', 'Messages']]];
 function contextSources(bd) {
-  const total = bd.total || bd.groups.reduce((s, g) => s + g.tokens, 0);
-  if (!total) return [];
-  const out = SOURCES.map((s) => ({ ...s, tokens: 0, top: [] }));
-  const other = { ...OTHER, tokens: 0, top: [], parts: [] };
-  for (const g of bd.groups) {
-    const s = out.find((x) => x.match.test(g.name));
-    if (s && g.tokens / total >= 0.05) { s.tokens += g.tokens; s.top = g.top || []; } else { other.tokens += g.tokens; other.parts.push(g); }
-  }
+  const total = bd.total || bd.groups.reduce((s, g) => s + g.tokens, 0); if (!total) return [];
+  const out = SOURCES.map(([match, c, label]) => ({ match, cls: c, label, tokens: 0, top: [] })), other = { cls: 'seg-other', label: ['其他', 'Other'], tokens: 0, top: [], parts: [] };
+  for (const g of bd.groups) { const s = out.find((x) => x.match.test(g.name)); s && g.tokens / total >= 0.05 ? (s.tokens += g.tokens, s.top = g.top || []) : (other.tokens += g.tokens, other.parts.push(g)); }
   return [...out.filter((s) => s.tokens > 0), ...(other.tokens > 0 ? [other] : [])].map((s) => ({ ...s, share: s.tokens / total }));
 }
-const SRC_LABEL = { live: ['实时', 'live'], 'last-live': ['最近实时值', 'last live'], db: ['Antigravity 记录', 'Antigravity DB'] };
-
-let ctxDom = null;
 function ensureCtxDom() {
   if (ctxDom) return ctxDom;
-  const lbl = h('span', { class: 'ctx-lbl' });
-  const total = h('b', { class: 'num' });
-  const fill = h('i', {});
-  const mark = h('b', { hidden: true });
-  const meter = h('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0 }, fill, mark);
-  const legend = h('div', { class: 'legend' });
-  const compactSpark = h('span', { class: 'spark', 'aria-hidden': 'true' }, '✦');
-  const compactTx = h('span', {});
-  const compactBtn = h('button', { class: 'compact-btn', type: 'button' }, compactSpark, compactTx);
-  const cacheEl = h('span', { class: 'num' });
-  const handoffBtn = h('button', { class: 'mini-act', type: 'button', hidden: true });
-  const right = h('div', { class: 'ctx-right' }, cacheEl, handoffBtn);
-  const foot = h('div', { class: 'ctx-foot' }, compactBtn, right);
-  const box = $('ctx');
-  box.replaceChildren(h('div', { class: 'row' }, lbl, total), meter, legend, foot);
-  ctxDom = { box, lbl, total, meter, fill, mark, legend, compactBtn, compactSpark, compactTx, cacheEl, handoffBtn, segSig: '', curRun: null };
-
-  compactBtn.addEventListener('click', () => {
-    const r = ctxDom.curRun;
-    if (!r || compactBtn.disabled) return;
-    const ck = `compact:${r.id}`;
-    if (confirmKey !== ck) return armConfirm(ck);
-    confirmKey = null;
-    clearTimeout(confirmTimer);
-    triggerQuickCompact(r);
-  });
-  handoffBtn.addEventListener('click', () => {
-    const r = ctxDom.curRun;
-    if (!r || !window.BV_HOST?.canMessage) return;
-    const ck = `ctx-handoff:${r.id}`;
-    if (confirmKey !== ck) return armConfirm(ck);
-    confirmKey = null;
-    clearTimeout(confirmTimer);
-    runAction(handoffBtn, () => window.BV_HOST.sendMessage(buildHandoffPrompt(r), { target: 'new' }), L('已新建交接会话', 'Started handoff chat'));
-  });
-  return ctxDom;
+  const lbl = h('span.ctx-lbl'), total = h('b.num'), fill = h('i'), legend = h('div.legend'), cacheEl = h('span.num');
+  const meter = h('div.meter', { role: 'meter', 'aria-valuemin': 0 }, fill), foot = h('div.ctx-foot', cacheEl);
+  $('ctx').replaceChildren(h('div.row', lbl, total), meter, legend, foot);
+  return (ctxDom = { lbl, total, meter, fill, legend, foot, cacheEl, segSig: '' });
 }
-
 function renderContext(r) {
-  const box = $('ctx');
+  const box = $('ctx'), c = r?.context;
   box.setAttribute('aria-label', L('上下文', 'Context'));
-  const c = r?.context;
   if (!c || c.used == null) { box.hidden = true; return; }
   box.hidden = false;
-  const dom = ensureCtxDom();
-  dom.curRun = r;
-
-  // Clear compacting spinner automatically once a new CHECKPOINT is detected
-  const cp = compacting.get(r.id);
-  if (cp && (r.compactions || 0) > cp.beforeCount) {
-    clearTimeout(cp.timer);
-    compacting.delete(r.id);
-    showToast(L('上下文已压缩完成 ✓', 'Context compacted ✓'));
-  }
-
-  const src = T(SRC_LABEL[c.source] || ['估算', 'estimate']);
-  const who = r.team?.depth ? ` · ${r.team.name}` : '';
-  const capHint = c.maxSource === 'compaction' ? L('压缩上限', 'compact cap') : '';
-  dom.lbl.replaceChildren(L('上下文', 'Context'), capHint && h('small', {}, capHint), who);
-
-  if (!c.max) {
-    dom.total.className = 'num';
-    dom.total.textContent = L(`约 ${fmtTok(c.used)}`, `~${fmtTok(c.used)}`);
-    dom.meter.hidden = true;
-    dom.legend.replaceChildren();
-  } else {
-    dom.meter.hidden = false;
-    const f = Math.min(1, c.used / c.max);
-    const sev = severity(f);
-    const parts = c.breakdown ? contextSources(c.breakdown) : [];
-    const key = `ctx:${r.id}`;
-
-    dom.total.className = `num ${sev === 'ok' ? '' : sev}`;
-    dom.total.textContent = `${fmtTok(c.used)} / ${fmtTok(c.max)} · ${pct(f)}`;
-    dom.meter.className = `meter ${parts.length ? 'seg' : sev}`;
-    dom.meter.setAttribute('aria-valuemax', c.max);
-    dom.meter.setAttribute('aria-valuenow', c.used);
-    dom.meter.setAttribute('aria-label', L('上下文用量', 'Context used'));
+  const dom = ensureCtxDom(), capHint = c.maxSource === 'compaction' ? L('压缩上限', 'compact cap') : '';
+  dom.lbl.replaceChildren(L('上下文', 'Context'), capHint && h('small', capHint), r.team?.depth ? ` · ${r.team.name}` : '');
+  dom.meter.hidden = !c.max;
+  if (!c.max) { setCls(dom.total, 'num'); setText(dom.total, L(`约 ${fmtTok(c.used)}`, `~${fmtTok(c.used)}`)); dom.legend.replaceChildren(); }
+  else {
+    const f = Math.min(1, c.used / c.max), sev = f >= 0.9 ? 'crit' : f >= 0.7 ? 'warn' : '', parts = c.breakdown ? contextSources(c.breakdown) : [];
+    setCls(dom.total, cls('num', sev)); setText(dom.total, `${fmtTok(c.used)} / ${fmtTok(c.max)} · ${pct(f)}`);
+    setCls(dom.meter, cls('meter', parts.length ? 'seg' : sev));
+    dom.meter.setAttribute('aria-valuemax', c.max); dom.meter.setAttribute('aria-valuenow', c.used);
     dom.fill.style.width = `${Math.max(f * 100, parts.length && f > 0 ? 2 : 0).toFixed(2)}%`;
-
-    if (c.afterCompaction != null && c.afterCompaction < c.used) {
-      dom.mark.hidden = false;
-      dom.mark.style.left = `${((c.afterCompaction / c.max) * 100).toFixed(1)}%`;
-    } else {
-      dom.mark.hidden = true;
-    }
-
-    const segSig = JSON.stringify([LANG, parts.map((p) => [p.cls, p.tokens])]);
+    const segSig = `${LANG}|${parts.map((p) => `${p.cls}:${p.tokens}`).join(',')}`;
     if (segSig !== dom.segSig) {
       dom.segSig = segSig;
-      dom.fill.replaceChildren(...parts.map((p) => attachTip(
-        h('span', { class: p.cls, style: `flex:${p.tokens} 1 0` }),
-        [`${T(p.label)} · ${fmtTok(p.tokens)} · ${pct(p.share)}`, ...(p.parts || p.top).slice(0, 3).map((k) => `  ${k.name}: ${fmtTok(k.tokens)}`)].join('\n'),
-      )));
-      dom.legend.replaceChildren(...parts.map((p) =>
-        h('span', { 'data-k': p.cls }, h('i', { class: p.cls, 'aria-hidden': 'true' }), T(p.label), h('span', { class: 'num' }, fmtTok(p.tokens)))));
+      dom.fill.replaceChildren(...parts.map((p) => setTip(h(`span.${p.cls}`, { style: `flex:${p.tokens} 1 0` }), [`${T(p.label)} · ${fmtTok(p.tokens)} · ${pct(p.share)}`, ...(p.parts || p.top).slice(0, 3).map((k) => `  ${k.name}: ${fmtTok(k.tokens)}`)].join('\n'))));
+      dom.legend.replaceChildren(...parts.map((p) => h('span', { 'data-k': p.cls }, h(`i.${p.cls}`, { 'aria-hidden': 'true' }), T(p.label), h('span.num', fmtTok(p.tokens)))));
     }
-
-    attachTip(dom.meter, [
-      L(`已用 ${c.used.toLocaleString()} / ${c.max.toLocaleString()}（${pct(f)}）`, `${c.used.toLocaleString()} / ${c.max.toLocaleString()} (${pct(f)})`),
-      c.maxSource === 'compaction' && L('上限取自实际自动压缩阈值（非标称 1M 窗口）', 'Limit reflects the active auto-compaction ceiling'),
-      c.afterCompaction != null && L(`压缩后约 ${c.afterCompaction.toLocaleString()}（刻线）`, `~${c.afterCompaction.toLocaleString()} after compaction`),
-      r.cacheHitPct != null && L(`会话缓存命中率：${r.cacheHitPct}%`, `Session cache hit: ${r.cacheHitPct}%`),
-      L(`来源：${src}`, `Source: ${src}`),
-    ].filter(Boolean).join('\n'));
-
-    const grown = rose(`ctxu:${key}`, c.used) && c.used - (last.get(`ctxg:${key}`)?.used ?? 0) >= c.max * 0.005;
-    const calmFor = performance.now() - (last.get(`ctxg:${key}`)?.at ?? -Infinity) < 10_000;
-    if (grown && !calmFor) last.set(`ctxg:${key}`, { used: c.used, at: performance.now() });
-    else if (!last.has(`ctxg:${key}`)) last.set(`ctxg:${key}`, { used: c.used, at: -Infinity });
-    fx(dom.meter, `glint:${key}`, 'glint', grown && !calmFor, { dur: 1100 });
+    const src = c.source === 'db' ? L('Antigravity 记录', 'Antigravity DB') : L('估算', 'estimate');
+    setTip(dom.meter, [L(`已用 ${c.used.toLocaleString()} / ${c.max.toLocaleString()}（${pct(f)}）`, `${c.used.toLocaleString()} / ${c.max.toLocaleString()} (${pct(f)})`), c.maxSource === 'compaction' && L('上限取自实际自动压缩阈值（非标称 1M 窗口）', 'Limit reflects the active auto-compaction ceiling'), r.cacheHitPct != null && L(`会话缓存命中率：${r.cacheHitPct}%`, `Session cache hit: ${r.cacheHitPct}%`), L(`来源：${src}`, `Source: ${src}`)].filter(Boolean).join('\n'));
+    const gKey = `ctxg:${r.id}`, grown = rose(`ctxu:${r.id}`, c.used) && c.used - (last.get(gKey)?.used ?? 0) >= c.max * 0.005;
+    if (grown && performance.now() - (last.get(gKey)?.at ?? -Infinity) >= 10_000 && !calm()) { last.set(gKey, { used: c.used, at: performance.now() }); dom.meter.classList.remove('glint'); void dom.meter.offsetWidth; dom.meter.classList.add('glint'); }
+    else if (!last.has(gKey)) last.set(gKey, { used: c.used, at: -Infinity });
   }
-
-  // Bottom-left quick compact button (always visible, 2-click light confirm, disabled while running)
-  const lv = levelOf(r);
-  const runBusy = r.phase !== 'IDLE' && !ALERT.has(lv) && lv !== 'STOPPED';
-  const isCompacting = compacting.has(r.id);
-  const ck = `compact:${r.id}`;
-  const armed = confirmKey === ck && !runBusy && !isCompacting;
-  dom.compactBtn.disabled = runBusy || isCompacting;
-  dom.compactBtn.className = `compact-btn ${armed ? 'armed' : ''} ${isCompacting ? 'busy' : ''}`;
-  dom.compactSpark.textContent = isCompacting ? '⟳' : armed ? '⚠' : '✦';
-  dom.compactTx.textContent = isCompacting
-    ? L('压缩中…', 'Compacting…')
-    : armed
-      ? L('确认压缩？', 'Confirm /compact?')
-      : L('快速压缩', 'Compact');
-  const compactTip = runBusy
-    ? L('当前正在执行中，等本轮结束后可一键压缩上下文', 'Wait for the current turn to finish before compacting')
-    : window.BV_HOST?.canMessage
-      ? L('二次点击发送 /compact，将当前对话总结为轻量检查点并释放上下文空间', 'Click twice to send /compact and free up context window space')
-      : L('复制 /compact 到剪贴板（当前视图不支持直发消息）', 'Copy /compact to clipboard (direct send unavailable here)');
-  attachTip(dom.compactBtn, compactTip);
-
-  // Bottom-right cache hit rate + optional handoff button
-  if (r.cacheHitPct != null) {
-    dom.cacheEl.hidden = false;
-    dom.cacheEl.replaceChildren(L('缓存命中 ', 'Cache '), h('span', { class: 'cache-val' }, `${r.cacheHitPct}%`));
-  } else {
-    dom.cacheEl.hidden = true;
-  }
-  const showHandoff = !!window.BV_HOST?.canMessage && ((c.max && c.used / c.max >= 0.75) || r.compactions >= 1);
-  dom.handoffBtn.hidden = !showHandoff;
-  if (showHandoff) {
-    const hck = `ctx-handoff:${r.id}`;
-    const hArmed = confirmKey === hck;
-    dom.handoffBtn.className = `mini-act ${hArmed ? 'confirm' : ''}`;
-    dom.handoffBtn.textContent = hArmed ? L('确认交接？', 'Confirm?') : L('新建交接', 'Handoff');
-  }
+  dom.foot.hidden = r.cacheHitPct == null;
+  if (r.cacheHitPct != null) dom.cacheEl.replaceChildren(L('缓存命中 ', 'Cache '), h('span.cache-val', `${r.cacheHitPct}%`));
 }
 
-// ---------- 5. Collapsible Alert Stack ----------
-function alertActions(r, lvKey) {
-  const host = window.BV_HOST;
-  if (!host || (!host.canMessage && !host.canContext)) return null;
-  const btns = [];
-  if (host.canMessage && ['STALLED', 'HALTED', 'DEAD'].includes(lvKey)) {
-    const b = h('button', {
-      class: 'btn-act pri', type: 'button',
-      onclick: (e) => {
-        e.stopPropagation();
-        runAction(b, () => host.sendMessage(L('请继续完成刚才中断的任务。', 'Please continue from where the previous turn stopped.')), L('已发送“继续”', 'Sent "continue"'));
-      },
-    }, L('发送“继续”', 'Send "continue"'));
-    btns.push(b);
-  }
-  if (host.canContext) {
-    const b = h('button', {
-      class: 'btn-act', type: 'button',
-      onclick: (e) => {
-        e.stopPropagation();
-        runAction(b, () => host.updateModelContext(buildDiagnosticText(r)), L('已挂入诊断上下文（下一条消息生效）', 'Diagnostic attached to next prompt'));
-      },
-    }, L('附带诊断上下文', 'Attach diagnostic'));
-    btns.push(b);
-  }
-  if (host.canMessage && (r.compactions >= 1 || (r.context?.max && r.context.used / r.context.max >= 0.75))) {
-    const ck = `handoff:${r.id}`;
-    const armed = confirmKey === ck;
-    const b = h('button', {
-      class: `btn-act ${armed ? 'confirm' : ''}`, type: 'button',
-      onclick: (e) => {
-        e.stopPropagation();
-        if (!armed) return armConfirm(ck);
-        confirmKey = null;
-        runAction(b, () => host.sendMessage(buildHandoffPrompt(r), { target: 'new' }), L('已在同项目新建交接会话', 'Started fresh handoff chat'));
-      },
-    }, armed ? L('确认新建交接？', 'Confirm handoff?') : L('新建交接会话', 'Fresh handoff'));
-    btns.push(b);
-  }
-  return btns.length ? h('div', { class: 'al-acts' }, btns) : null;
-}
-
+// ---------- 3. Alerts, Now, Checklist, Teamwork & Activity Cards ----------
 function alertCard(r, who) {
-  const v = r.verdict;
-  const lvKey = levelOf(r);
-  const lv = LEVEL[lvKey];
-  if (!lv) return null;
-  const goTo = who ? (e) => {
-    if (selecting() || e.target.closest('button')) return;
-    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    openAgent(r.id);
-  } : null;
-  const card = h('section', { class: `alert ${lv.cls} ${goTo ? 'go' : ''}`, role: ALERT.has(v.level) ? 'alert' : 'status',
-    tabindex: goTo ? 0 : null, onclick: goTo, onkeydown: goTo },
-    h('div', { class: 'alert-head' },
-      h('span', { class: 'alert-icon', 'aria-hidden': 'true' }, lv.icon),
-      h('span', { class: 'alert-title' }, v.title || levelLabel(lvKey)),
-      v.since && h('span', { class: 'num alert-since', 'data-since': v.since }, fmtDur(now() - v.since))),
-    who && h('div', { class: 'who' }, h('span', {}, who), goTo && h('span', { class: 'open-it' }, L('查看详情 →', 'Details →'))));
-  if (v.evidence?.length) card.append(h('ul', { class: 'evidence' }, v.evidence.map((e) => h('li', {}, e))));
-  const acts = alertActions(r, lvKey);
-  if (acts) card.append(acts);
-  else if (v.hint) card.append(h('div', { class: 'hint' }, L('建议：', 'Tip: '), v.hint));
-  return fx(card, `al:${r.id}`, 'alert-in', r._fx?.lv === lvKey, { dur: 700 });
+  const lvKey = levelOf(r), lv = LEVEL[lvKey], v = r.verdict; if (!lv) return null;
+  const goTo = who ? onAct((e) => { if (!e.target.closest('button')) openAgent(r.id); }) : null;
+  return h('section.alert.alert-in', { class: cls(lv[3], goTo && 'go'), 'data-key': `al:${r.id}`, role: ALERT.has(lvKey) ? 'alert' : 'status', tabindex: goTo ? 0 : null, onclick: goTo, onkeydown: goTo },
+    h('div.alert-head', h('span.alert-icon', { 'aria-hidden': 'true' }, lv[2]), h('span.alert-title', v.title || levelLabel(lvKey)), v.since && h('span.num.alert-since', { 'data-since': v.since }, fmtDur(now() - v.since))),
+    who && h('div.who', h('span', who), goTo && h('span.open-it', L('查看详情 →', 'Details →'))),
+    v.evidence?.length && h('ul.evidence', v.evidence.map((e) => h('li', e))), v.hint && h('div.hint', L('建议：', 'Tip: '), v.hint));
 }
-
 function alertStack(alerts, isTeam) {
   if (!alerts.length) return null;
   const whoOf = (m) => (isTeam ? `${agentLabel(m)}${m.team.role && m.team.role !== m.team.name ? ` · ${m.team.role}` : ''}` : null);
-  const box = h('div', { class: 'alerts' });
-  alerts.forEach((m, i) => {
-    const key = `al-exp:${m.id}`;
-    if (i === 0 || open.has(key)) {
-      box.append(alertCard(m, whoOf(m)));
-    } else {
-      const lvKey = levelOf(m);
-      const lv = LEVEL[lvKey];
-      box.append(h('button', {
-        class: `al-mini ${lv.cls}`, type: 'button',
-        onclick: () => { if (isTeam) openAgent(m.id); else { open.add(key); render(); } },
-      }, h('b', {}, `${lv.icon} ${m.verdict.title || levelLabel(lvKey)}`),
-      h('span', { class: 'sp' }, isTeam ? `· ${agentLabel(m)}` : (m.verdict.evidence?.[0] || '')),
-      h('span', {}, '→')));
-    }
-  });
-  return box;
+  return h('div.alerts', { 'data-key': 'alerts' }, alerts.map((m, i) => {
+    const key = `al-exp:${m.id}`, lvKey = levelOf(m), lv = LEVEL[lvKey];
+    return i === 0 || open.has(key) ? alertCard(m, whoOf(m)) : h('button.al-mini', { class: lv[3], 'data-key': `alm:${m.id}`, type: 'button', onclick: isTeam ? () => openAgent(m.id) : toggle(key) },
+      h('b', `${lv[2]} ${m.verdict.title || levelLabel(lvKey)}`), h('span.sp', isTeam ? `· ${agentLabel(m)}` : (m.verdict.evidence?.[0] || '')), h('span', '→'));
+  }));
 }
+const renderTodoList = (owner) => owner?.checklist?.items?.length ? h('ul.todo', owner.checklist.items.slice(0, 20).map((i, idx) =>
+  h('li', { class: `${i.state} d${i.depth}`, 'data-key': `ck:${idx}` }, h('span.ck', { role: 'img', 'aria-label': CK_STATE[i.state] ? T(CK_STATE[i.state]) : i.state }), h('span.tx', i.text)))) : null;
 
-// ---------- Checklist (agent detail + expandable Teamwork master bar) ----------
-const CK_STATE = { done: ['已完成', 'Done'], doing: ['进行中', 'In progress'], next: ['下一项', 'Next'], todo: ['未开始', 'Not started'], dropped: ['已放弃', 'Dropped'] };
-function renderTodoList(owner) {
-  const c = owner?.checklist;
-  if (!c?.items?.length) return null;
-  return h('ul', { class: 'todo' }, c.items.slice(0, 20).map((i) => h('li', { class: `${i.state} d${i.depth}` },
-    h('span', { class: 'ck', role: 'img', 'aria-label': CK_STATE[i.state] ? T(CK_STATE[i.state]) : i.state }),
-    h('span', { class: 'tx' }, i.text))));
-}
-
-function checklistCard(owner, { title } = {}) {
-  const c = owner?.checklist;
-  if (!c || (!c.items.length && !c.note)) return null;
-  const doneAll = c.total > 0 && c.done === c.total;
-  const counter = c.total ? h('span', { class: 'aside num' }, `${c.done} / ${c.total}${doneAll ? L(' · 完成', ' · done') : ''}`) : null;
-  return h('section', { class: 'card' },
-    h('div', { class: 'card-h' }, h('h2', {}, title || L('阶段清单', 'Checklist')), counter),
-    c.items.length ? renderTodoList(owner) : h('div', { class: 'ink2' }, L('最新进展：', 'Latest: '), c.note));
-}
-
-// ---------- Now card ----------
 function nowCard(r) {
-  const cur = r.current;
-  const p = PHASE[r.phase] || PHASE.IDLE;
-  const lv = levelOf(r);
-  const halted = lv === 'HALTED' || lv === 'DEAD';
-  const stopped = lv === 'STOPPED';
-  const active = r.phase !== 'IDLE' && !halted && !stopped;
-  const pulseCls = halted ? 'halted' : active ? '' : 'idle';
-  const aside = (active || halted) && cur?.startedAt
-    ? h('span', { class: `aside num ${ALERT.has(lv) ? 's-err' : ''}` }, L('已持续 ', 'For '), sinceSpan(cur.startedAt, true))
-    : null;
-  const card = h('section', { class: 'card now-card' },
-    h('div', { class: 'card-h' }, h('h2', {}, h('i', { class: `now-pulse ${pulseCls}` }), L('当前执行', 'Now')), aside));
-  if (!cur) { card.append(h('div', { class: 'muted' }, L('还没有步骤', 'No steps yet'))); return card; }
-
-  let what = T(p.label);
-  if (r.phase === 'TOOL_RUNNING') what = (VERB[cur.tool] ? T(VERB[cur.tool]) : L(`调用${toolName(cur.tool)}`, `Calling ${toolName(cur.tool)}`)) + (cur.parallel > 1 ? L(` · 并行 ${cur.parallel} 个`, ` · ${cur.parallel} parallel`) : '');
-  if (r.phase === 'IDLE') what = !cur.final ? L('空闲', 'Idle') : cur.kind === 'system' ? L('上下文已压缩，等待新指令', 'Context compacted; ready for next message') : L('已回复，等待新指令', 'Replied; ready for next message');
+  const cur = r.current, p = PHASE[r.phase] || PHASE.IDLE, lv = levelOf(r);
+  const halted = lv === 'HALTED' || lv === 'DEAD', stopped = lv === 'STOPPED', active = r.phase !== 'IDLE' && !halted && !stopped;
+  const aside = (active || halted) && cur?.startedAt ? h('span.aside.num', { class: ALERT.has(lv) && 's-err' }, L('已持续 ', 'For '), sinceSpan(cur.startedAt)) : null;
+  const head = [h('i.now-pulse', { class: halted ? 'halted' : active ? '' : 'idle' }), L('当前执行', 'Now')];
+  if (!cur) return h('section.card.now-card', { 'data-key': 'now' }, h('div.card-h', h('h2', head), aside), h('div.muted', L('还没有步骤', 'No steps yet')));
+  let what = r.phase === 'TOOL_RUNNING' ? toolVerb(cur.tool) + (cur.parallel > 1 ? L(` · 并行 ${cur.parallel} 个`, ` · ${cur.parallel} parallel`) : '')
+    : r.phase === 'IDLE' ? (!cur.final ? L('空闲', 'Idle') : cur.kind === 'system' ? L('上下文已压缩，等待新指令', 'Context compacted; ready for next message') : L('已回复，等待新指令', 'Replied; ready for next message')) : T(p[0]);
   if (r.verdict?.waitingOn && r.turnOpen && !lv) what = L(`等待 ${r.verdict.waitingOn} 个子 agent 完成`, `Waiting for ${r.verdict.waitingOn} subagents`);
   if (halted) what = lv === 'DEAD' ? L('服务已退出，本轮中断', 'Service exited; turn cut off') : L('已停止，本轮未完成', 'Stopped; turn unfinished');
   if (stopped) what = r.verdict.title || levelLabel('STOPPED');
-  const brief = halted && cur.kind === 'think' ? (r.lastError?.brief ?? '') : cur.brief;
-  const body = h('div', { class: 'body' },
-    h('div', { class: `what ${active ? 'shimmer' : ''}` }, what),
-    brief && h('div', { class: `brief ${cur.tool === 'run_command' ? 'mono' : ''}` }, brief));
-  fx(body, `now:${r.id}`, 'chg', changed(`now:${r.id}`, `${r.phase}|${cur.tool}|${cur.startedAt}|${lv || ''}`), { dur: 360 });
-  card.append(h('div', { class: 'now' },
-    h('div', { class: `icon ${halted ? 'halted' : active ? '' : 'idle'}` }, halted || stopped ? LEVEL[lv].icon : active ? h('span', { class: r.phase === 'THINKING' ? 'spin' : 'beam' }, p.icon) : '✓'),
-    body));
-  const bg = (r.bgTasks || []).filter((b) => b.status === 'RUNNING');
-  if (bg.length) {
-    card.append(h('div', { class: 'bglist' }, h('div', { class: 'muted', style: 'font-size:10px;margin-bottom:3px' }, L(`后台任务 ${bg.length}`, `Background tasks: ${bg.length}`)),
-      h('ul', { class: 'log' }, bg.map((b) => {
-        const quiet = r.verdict?.bgQuiet?.[b.id];
-        return h('li', { class: 'solo' }, h('span', { class: 'tm' }, b.short), h('span', { class: 'ic s-run' }, '⟳'),
-          h('span', { class: 'tx' }, b.brief, quiet && h('span', { class: 'quiet' }, L(' · ', ' · quiet '), h('span', { 'data-since': state.now - quiet }, fmtDur(quiet)), L('无输出', ''))),
-          h('span', { class: 'dur num', 'data-since': b.startedAt }, fmtDur(now() - b.startedAt)));
-      }))));
-  }
-  return card;
+  const brief = halted && cur.kind === 'think' ? (r.lastError?.brief ?? '') : cur.brief, bg = (r.bgTasks || []).filter((b) => b.status === 'RUNNING');
+  return h('section.card.now-card', { 'data-key': 'now' }, h('div.card-h', h('h2', head), aside),
+    h('div.now', h('div.icon', { class: halted ? 'halted' : active ? '' : 'idle' }, halted || stopped ? LEVEL[lv][2] : active ? h('span', { class: r.phase === 'THINKING' ? 'spin' : 'beam' }, p[1]) : '✓'),
+      h('div.body', h('div.what', { class: active && 'shimmer' }, what), brief && h('div.brief', { class: cur.tool === 'run_command' && 'mono' }, brief))),
+    bg.length > 0 && h('div.bglist', { 'data-key': 'bg' }, h('div.muted.bg-h', L(`后台任务 ${bg.length}`, `Background tasks: ${bg.length}`)),
+      h('ul.log', bg.map((b) => h('li.solo', { 'data-key': `bg:${b.short}` }, h('span.tm', b.short), h('span.ic.s-run', '⟳'), h('span.tx', b.brief), h('span.dur.num', { 'data-since': b.startedAt }, fmtDur(now() - b.startedAt)))))));
 }
 
-// ---------- Team flow ----------
-const FAMILY_ORDER = ['lead', 'explore', 'build', 'review'];
-const levelVar = (d) => `var(--l${d <= 3 ? d : d % 2 ? 3 : 2})`;
-const KIND = [[/explorer|survey/i, ['调研', 'survey']], [/reviewer/i, ['审查', 'review']], [/challenger/i, ['质疑', 'challenge']], [/auditor/i, ['审计', 'audit']],
-  [/orchestrator/i, ['编排', 'orchestrate']], [/coordinator/i, ['协调', 'coordinate']], [/interviewer/i, ['访谈', 'interview']], [/sentinel/i, ['值守', 'watch']]];
+const FAMILY_ORDER = ['lead', 'explore', 'build', 'review'], levelVar = (d) => `var(--l${d <= 3 ? d : d % 2 ? 3 : 2})`;
+const KIND = [[/explorer|survey/i, ['调研', 'survey']], [/reviewer/i, ['审查', 'review']], [/challenger/i, ['质疑', 'challenge']], [/auditor/i, ['审计', 'audit']], [/orchestrator/i, ['编排', 'orchestrate']], [/coordinator/i, ['协调', 'coordinate']], [/interviewer/i, ['访谈', 'interview']], [/sentinel/i, ['值守', 'watch']]];
 const FILLER = /^(teamwork|independent|agent|tier|worker|writer|explorer|survey|reviewer|challenger|auditor|orchestrator|coordinator|interviewer|sentinel|project|task|the|m\d+|\d+)$/i;
+const isBusy = (r) => !r.killed && r.phase !== 'IDLE' && !ALERT.has(levelOf(r)) && levelOf(r) !== 'STOPPED';
 function shortJob(r) {
   if (r.team.depth === 0) return L('主会话', 'main');
-  const src = String(r.team.role || r.agentName || r.team.name || '').replace(/_/g, ' ');
-  const kind = KIND.find(([re]) => re.test(src))?.[1];
-  const words = src.split(/\s+/).filter((w) => w && !FILLER.test(w)).slice(-2)
-    .map((w) => (/^[A-Z0-9/+.&-]+$/.test(w) ? w : w.toLowerCase()));
+  const rawRole = String(r.team.role || '').match(/^Swarm\s+Worker\s*\(([^)]+)\)$/i)?.[1]?.trim();
+  if (rawRole) return rawRole;
+  const src = String(r.team.role || r.agentName || r.team.name || '').replace(/_/g, ' '), kind = KIND.find(([re]) => re.test(src))?.[1];
+  const words = src.split(/\s+/).filter((w) => w && !FILLER.test(w)).slice(-2).map((w) => (/^[A-Z0-9/+.&-]+$/.test(w) ? w : w.toLowerCase()));
   return [...words, kind && T(kind)].filter(Boolean).join(' ') || r.team.name;
-}
-const SHORT_STATUS = { done: ['完成', 'done'], run: ['运行中', 'running'], slow: ['偏慢', 'slow'], wait: ['等你', 'needs you'], stall: ['卡住', 'stuck'] };
-function shortStatus(r) {
-  const st = agentState(r);
-  const lv = levelOf(r);
-  if (lv === 'STOPPED') return { icon: '■', cls: 's-idle', text: L('已停止', 'stopped') };
-  if (lv === 'RUNAWAY') return { icon: '🔥', cls: 's-err', text: L('暴走', 'runaway') };
-  if (lv === 'HALTED' || lv === 'DEAD') return { icon: LEVEL[lv].icon, cls: 's-err', text: L('中断', 'halted') };
-  if (st.waiting) return { icon: '◐', cls: 's-run', text: L(`等 ${r.verdict.waitingOn} 个`, `wait ×${r.verdict.waitingOn}`), spin: true };
-  const pair = SHORT_STATUS[st.pill];
-  if (!pair) return { icon: '○', cls: 's-idle', text: L('空闲', 'idle') };
-  return { icon: st.icon, cls: st.cls, text: T(pair), spin: st.pill === 'run' || st.pill === 'slow' };
-}
-const shortModel = (m) => String(m || '').replace(/^Claude\s+/, '');
-let teamModel = null;
-function commonModel(members) {
-  const n = new Map();
-  for (const m of members) if (m.model) n.set(m.model, (n.get(m.model) || 0) + 1);
-  const [best, count] = [...n].sort((a, b) => b[1] - a[1])[0] || [];
-  return count >= 2 ? best : null;
-}
-
-const busy = (r) => r.phase !== 'IDLE' && !ALERT.has(levelOf(r)) && levelOf(r) !== 'STOPPED';
-const flowSeen = new Map();
-let flowIn = null;
-const entering = (r) => !!flowIn && (flowIn.cascade || !flowIn.known.has(r.id));
-const STEP_MS = 60;
-const peek = () => (flowIn?.cascade ? Math.min(flowIn.n * STEP_MS, 1000) : 0);
-const slot = () => { const d = peek(); if (flowIn?.cascade) flowIn.n++; return d; };
-const openAgent = (id) => go(() => { detailId = id; render(); scrollTo(0, 0); }, 'fwd');
-
-function flowBox(r, { single = false, enter = false, delay = 0 } = {}) {
-  const st = shortStatus(r);
-  const c = r.checklist;
-  const active = r.phase !== 'IDLE';
-  const frac = c?.total ? c.done / c.total : !r.turnOpen ? 1 : null;
-  const key = `bar:${r.id}`;
-  const opts = { delay: delay + 140, dur: 700 };
-  const fill = frac != null && glide(h('i', {}), key, frac, (el, v) => { el.style.width = `${(v * 100).toFixed(1)}%`; }, opts);
-  const num = h('span', { class: 'num' });
-  if (frac != null) glide(num, key, frac, (el, v) => { el.textContent = `${Math.round(v * 100)}%`; }, opts);
-  else num.textContent = active ? '…' : '—';
-  const box = h('button', { class: `fbox ${single ? 'single' : ''} ${st.cls === 's-err' ? 'stall' : ''} ${busy(r) ? 'live' : ''}`, style: `--lc: ${levelVar(r.team.depth)}`, 'data-d': r.team.depth, onclick: () => openAgent(r.id) },
-    h('span', { class: 'fb-job' }, shortJob(r)),
-    r.model && r.model !== teamModel && h('span', { class: `fb-model ${teamModel ? 'odd' : ''}` }, shortModel(r.model)),
-    h('span', { class: 'fb-bar' }, h('span', { class: `track ${frac == null && active ? 'busy' : ''}` }, fill), num),
-    h('span', { class: `fb-st ${st.cls}` }, st.spin ? h('i', { class: 'ring' }) : st.icon, ' ', st.text));
-  if (single) fx(box, `in:${r.id}`, 'drop', enter, { delay, dur: 400 });
-  fx(box, `done:${r.id}`, 'justdone', r._fx?.pill === 'done', { dur: 1100 });
-  const dur = active ? fmtDur(now() - (r.turnStartedAt || r.firstAt)) : fmtDur((r.lastActivityAt || 0) - (r.firstAt || 0));
-  return attachTip(box, [agentLabel(r) + (r.team.role && r.team.role !== r.team.name ? ` · ${r.team.role}` : ''), r.model, c?.total && L(`进度 ${c.done}/${c.total}`, `Progress ${c.done}/${c.total}`), `${agentState(r).label} · ${dur}`, r.brief && r.brief.slice(0, 220)].filter(Boolean).join('\n'));
-}
-
-function link({ at = null, to = null, key = null, enter = false, delay = 0 } = {}) {
-  const list = to == null ? [] : Array.isArray(to) ? to : [to];
-  const style = [at != null && `--at:${at}%`, list.length && `--lc:${levelVar(list[0].team.depth)}`].filter(Boolean).join(';');
-  const el = h('div', { class: `flink ${list.some(busy) ? 'live' : ''}`, 'aria-hidden': 'true', style: style || null }, h('i', {}));
-  return key ? fx(el, `lk:${key}`, 'grow', enter, { delay, dur: 320 }) : el;
-}
-
-function fanRows(list) {
-  const cols = Math.min(3, list.length);
-  const rows = [];
-  for (let i = 0; i < list.length; i += cols) rows.push(list.slice(i, i + cols));
-  return h('div', { class: `fan ${rows.length > 1 ? 'multi' : ''}`, style: `--cols:${cols}` },
-    rows.map((row) => {
-      const rowDelay = peek();
-      const el = h('div', { class: 'frow', style: `--busr:${(100 - ((row.length - 0.5) / cols) * 100).toFixed(2)}%` }, row.map((m, j) => {
-        const enter = entering(m);
-        const delay = flowIn?.cascade ? slot() : 100;
-        const cell = h('div', { class: 'fcell', style: `--lc:${levelVar(m.team.depth)};--i:${j}` }, busy(m) && h('i', { class: 'drip' }), flowBox(m));
-        return fx(cell, `in:${m.id}`, 'drop', enter, { delay, dur: 400 });
-      }));
-      return fx(el, `bus:${row[0].id}`, 'busgrow', row.some(entering), { delay: rowDelay, dur: 360 });
-    }));
-}
-
-function fanGroup(parent, fam, list, kids, team) {
-  const finished = list.filter((m) => !m.turnOpen).length;
-  const busyNow = list.some((m) => m.phase !== 'IDLE' || (levelOf(m) && levelOf(m) !== 'STOPPED'));
-  const key = `fam:${parent.id}:${fam}`;
-  const folded = open.has(key) ? false : open.has(`-${key}`) ? true : finished === list.length && team.active > 0;
-  const toggle = () => { open.delete(key); open.delete(`-${key}`); open.add(folded ? key : `-${key}`); render(); };
-  const anyIn = list.some(entering);
-  const lk = link({ to: list, key: `fh:${key}`, enter: anyIn, delay: peek() });
-  const head = h('button', { class: 'fan-h', onclick: toggle, 'aria-expanded': String(!folded), style: `--lc: ${levelVar(parent.team.depth)}` },
-    h('span', { class: `caret ${folded ? '' : 'open'}` }, '▸'), h('span', { class: 'who' }, shortJob(parent)), ' → ', h('b', {}, T(FAMILY[fam])),
-    h('span', { class: 'num' }, ` ${finished}/${list.length}${finished === list.length ? ' ✓' : busyNow ? L(' · 进行中', ' · running') : ''}`));
-  const out = [lk, head];
-  if (folded) out.push(h('div', { class: 'chips' }, list.map((m) => h('button', { class: 'chip', onclick: () => openAgent(m.id) }, `${shortStatus(m).icon} ${shortJob(m)}`))));
-  else out.push(link({ to: list, key: `fr:${key}`, enter: anyIn, delay: peek() }), fanRows(list));
-  for (const m of folded ? [] : list) if (kids.get(m.id)?.length) out.push(...childFlow(m, kids, team, true));
-  return out;
-}
-
-function childFlow(r, kids, team, labelled = false) {
-  const children = (kids.get(r.id) || []).slice().sort((a, b) => (a.firstAt || 0) - (b.firstAt || 0));
-  if (!children.length) return [];
-  const out = [];
-  const anyIn = children.some(entering);
-  if (labelled) {
-    out.push(link({ to: children, key: `lb:${r.id}`, enter: anyIn, delay: peek() }),
-      h('div', { class: 'fan-h static', style: `--lc: ${levelVar(r.team.depth)}` }, h('span', { class: 'who' }, shortJob(r)), ' →'));
-  }
-  const fams = [...new Set(children.map((c) => c.team.family))];
-  if (children.length >= 4 && fams.length >= 2) {
-    for (const fam of FAMILY_ORDER.filter((f) => fams.includes(f))) out.push(...fanGroup(r, fam, children.filter((c) => c.team.family === fam), kids, team));
-    return out;
-  }
-  if (children.length === 1) {
-    const c = children[0];
-    const enter = entering(c);
-    const delay = flowIn?.cascade ? slot() : 120;
-    out.push(link({ to: c, key: c.id, enter, delay: Math.max(0, delay - 90) }), flowBox(c, { single: true, enter, delay }), ...childFlow(c, kids, team));
-    return out;
-  }
-  out.push(link({ to: children, key: `fan:${r.id}`, enter: anyIn, delay: peek() }), fanRows(children));
-  const withKids = children.filter((c) => kids.get(c.id)?.length);
-  for (const c of withKids) {
-    const i = children.indexOf(c);
-    const cols = Math.min(3, children.length);
-    const lastRow = Math.floor(i / cols) === Math.floor((children.length - 1) / cols);
-    if (withKids.length === 1 && lastRow) {
-      const sub = kids.get(c.id);
-      out.push(link({ at: ((i % cols) + 0.5) / cols * 100, to: sub, key: `sub:${c.id}`, enter: sub.some(entering), delay: peek() }), ...childFlow(c, kids, team).slice(1));
-    } else out.push(...childFlow(c, kids, team, true));
-  }
-  return out;
 }
 
 function teamCard(team, members) {
-  const card = h('section', { class: 'card' });
-  const done = members.filter((m) => !m.turnOpen).length;
-  const running = members.filter((m) => m.phase !== 'IDLE').length;
-  const owner = byId.get(team.checklistOwner);
-  const ck = owner?.checklist;
-  card.append(h('div', { class: 'card-h' }, h('h2', {}, '◈ ', L('团队拓扑与总进度', 'Team & Progress')),
-    h('span', { class: 'aside num' }, L(`${done}/${members.length} 完成 · ${running} 运行中`, `${done}/${members.length} done · ${running} active`))));
-
-  if (ck && ck.total > 0) {
-    const pKey = `tbar:${team.rootId}`;
-    const expanded = open.has(pKey);
-    const frac = ck.done / ck.total;
-    const bar = h('button', { class: 'tbar', type: 'button', 'aria-expanded': String(expanded), onclick: () => { expanded ? open.delete(pKey) : open.add(pKey); render(); } },
-      h('span', {}, `${expanded ? '▾' : '▸'} `, owner && owner.id !== team.rootId ? L('编排总进度', 'Master progress') : L('阶段进度', 'Progress')),
-      h('span', { class: 'prog' }, h('i', { style: `width:${(frac * 100).toFixed(1)}%` })),
-      h('b', { class: 'num' }, `${ck.done}/${ck.total} · ${pct(frac)}`));
-    card.append(bar);
-    if (expanded) card.append(h('div', { class: 'tbar-list' }, renderTodoList(owner)));
-  }
-
-  const kids = new Map();
-  for (const m of members) if (m.team.parentId && byId.has(m.team.parentId)) {
-    if (!kids.has(m.team.parentId)) kids.set(m.team.parentId, []);
-    kids.get(m.team.parentId).push(m);
-  }
-  const root = byId.get(team.rootId);
-  const depths = [...new Set(members.map((m) => m.team.depth))].sort((a, b) => a - b);
-  teamModel = commonModel(members);
-  const odd = teamModel ? members.filter((m) => m.model && m.model !== teamModel).length : 0;
-  card.append(h('div', { class: 'mlegend' }, depths.map((d) => {
-    const n = members.filter((m) => m.team.depth === d).length;
-    return h('span', { 'data-d': d }, h('i', { style: `background:${levelVar(d)}` }), d === 0 ? L('主会话', 'main') : L(`第${d}层`, `L${d}`), d ? h('span', { class: 'num' }, `×${n}`) : null);
-  }), teamModel && h('span', { class: 'mmodel' }, h('b', {}, shortModel(teamModel)), odd ? L(`（${odd}异）`, ` (${odd} diff)`) : '')));
-
-  const known = flowSeen.get(team.rootId);
-  flowIn = { cascade: !known, known: known || new Set(), n: 0 };
-  const flow = h('div', { class: 'flow' }, flowBox(root, { single: true, enter: entering(root), delay: slot() }), ...childFlow(root, kids, team));
-  const orphans = members.filter((m) => m.id !== root.id && !(m.team.parentId && byId.has(m.team.parentId)));
-  for (const m of orphans) {
-    const enter = entering(m);
-    const delay = flowIn.cascade ? slot() : 120;
-    flow.append(link({ to: m, key: m.id, enter, delay: Math.max(0, delay - 90) }), flowBox(m, { single: true, enter, delay }));
-  }
-  if (!team.active && done === members.length) {
-    const fend = h('div', { class: 'fend', style: `--lc: ${levelVar(0)}` }, L('↩ 回到主会话 · 全部完成', '↩ back to main · all done'));
-    const fire = team._done || flowIn.cascade;
-    const delay = flowIn.cascade ? slot() : 220;
-    flow.append(link({ key: `end:${team.rootId}`, enter: fire, delay: Math.max(0, delay - 90) }), fx(fend, `fend:${team.rootId}`, 'land', fire, { delay, dur: 520 }));
-    if (team._done) afterRender.push(() => setTimeout(() => burst($('run').querySelector('.fend'), 14), Math.max(0, delay + 140)));
-  }
-  flowSeen.set(team.rootId, new Set(members.map((m) => m.id)));
-  flowIn = null;
-  teamModel = null;
-  card.append(flow);
-  return card;
-}
-
-// ---------- Activity log ----------
-const READS = new Set(['read_file', 'view_file']);
-const isRead = (s) => s.kind === 'tool' && READS.has(s.tool) && s.status === 'DONE';
-function foldReads(rows) {
-  const out = [];
-  for (const s of rows) {
-    const prev = out[out.length - 1];
-    const run = prev?.reads ?? (prev && isRead(prev) ? [prev] : null);
-    if (isRead(s) && run && run[0].who === s.who) {
-      const reads = [...run, s];
-      out[out.length - 1] = { kind: 'reads', reads, who: s.who, id: s.id, status: 'DONE', startedAt: run[0].startedAt,
-        ms: reads.reduce((t, x) => t + Math.max(0, (x.endedAt - x.startedAt) || 0), 0) };
-    } else out.push(s);
-  }
-  return out;
-}
-
-function logCard(members, multi) {
-  const key = `log:${members[0]?.id}`;
-  const rows = [];
+  const done = members.filter((m) => m.killed || !m.turnOpen).length, running = members.filter((m) => !m.killed && m.phase !== 'IDLE').length;
+  const owner = byId.get(team.checklistOwner), ck = owner?.checklist, pKey = `tbar:${team.rootId}`, exp = open.has(pKey);
+  const memberSet = new Set(members.map((m) => m.id)), liveSet = new Set([team.rootId]);
   for (const m of members) {
-    const halted = /HALTED|DEAD/.test(levelOf(m) || '');
-    for (const s of m.timeline || []) {
-      if (s.kind === 'user' || isNoiseStep(s)) continue;
-      if (s.kind === 'think' && !s.final && (s.endedAt - s.startedAt) < 20000) continue;
-      rows.push({ ...s, status: halted && s.status === 'RUNNING' ? 'UNFINISHED' : s.status, who: m });
+    if (m.killed) continue;
+    for (let cur = m; cur && memberSet.has(cur.id); cur = cur.team.parentId ? byId.get(cur.team.parentId) : null) {
+      if (liveSet.has(cur.id)) break;
+      liveSet.add(cur.id);
     }
   }
-  rows.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
-  if (!rows.length) return null;
-  const folded = foldReads(rows);
-  const LIMIT = 10;
-  const shown = open.has(key) ? folded.slice(0, 120) : folded.slice(0, LIMIT);
-  const list = h('ul', { class: 'log' });
-  let n = 0;
-  const canOpenFile = !!window.BV_HOST?.openFile;
+  const liveMembers = members.filter((m) => liveSet.has(m.id)), archived = members.filter((m) => !liveSet.has(m.id));
+  const counts = new Map(), kids = new Map();
+  for (const m of liveMembers) {
+    if (m.model) counts.set(m.model, (counts.get(m.model) || 0) + 1);
+    if (m.team.parentId && liveSet.has(m.team.parentId)) (kids.get(m.team.parentId) || kids.set(m.team.parentId, []).get(m.team.parentId)).push(m);
+  }
+  const [bestM, bestN] = [...counts].sort((a, b) => b[1] - a[1])[0] || [], teamModel = bestN >= 2 ? bestM : null;
+  const depths = [...new Set(liveMembers.map((m) => m.team.depth))].sort((a, b) => a - b), odd = teamModel ? liveMembers.filter((m) => m.model && m.model !== teamModel).length : 0;
 
-  const row = (s, sub = false) => {
-    const k = `row:${s.who.id}:${s.id}`;
-    const reads = s.kind === 'reads' ? s.reads : null;
-    const rk = reads && `rd:${k}`;
-    const [icon, cls, labelPair] = s.kind === 'think' ? ['·', 's-idle', ['回复', 'Reply']] : STATUS[s.status] || STATUS.DONE;
-    const label = T(labelPair);
-    const ms = reads ? s.ms : s.endedAt - s.startedAt;
-    const dur = Number.isFinite(ms) && ms >= 1000 ? fmtDur(ms) : '';
-    const names = reads && [...new Set(reads.slice().reverse().map((x) => x.brief?.replace(/:\d+-\d*$/, '')).filter(Boolean))];
-    const nFiles = reads && (names.length || reads.length);
-    const fileClickable = !reads && canOpenFile && s.path;
-    const text = reads
-      ? [h('span', { class: 'tool' }, toolName('read_file')), h('span', { class: 'caret' }, open.has(rk) ? '▾' : '▸'), L(`${nFiles} 个文件：`, `${nFiles} file${nFiles > 1 ? 's' : ''}: `), names.slice(0, 3).join(L('、', ', ')), names.length > 3 ? L(' 等', ' …') : '']
-      : s.kind === 'tool'
-        ? [fileClickable && h('span', { class: 'fdot', 'aria-hidden': 'true' }), h('span', { class: 'tool' }, toolName(s.tool)), s.brief]
-        : [s.brief || L('回复完成', 'Replied')];
-
-    const onActivate = reads ? ((e) => {
-      if (selecting() || (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ')) return;
-      e.preventDefault();
-      open.has(rk) ? open.delete(rk) : open.add(rk);
-      render();
-    }) : fileClickable ? ((e) => {
-      if (selecting() || (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ')) return;
-      e.preventDefault();
-      window.BV_HOST.openFile(s.path).then((res) => {
-        if (res?.isError) showToast(L('当前视图不支持侧栏打开文件', 'Cannot open file in this view'));
-      });
-    }) : null;
-
-    const li = h('li', {
-      class: `${s.kind === 'reads' ? 'tool reads' : s.kind} ${multi ? '' : 'solo'} ${sub ? 'sub' : ''} ${fileClickable ? 'file-row' : ''}`,
-      tabindex: onActivate ? 0 : null,
-      role: onActivate ? 'button' : null,
-      'aria-expanded': reads ? String(open.has(rk)) : null,
-      onclick: onActivate,
-      onkeydown: onActivate,
-    },
-    h('span', { class: 'tm num' }, sub ? '' : clock(s.startedAt)),
-    h('span', { class: `ic ${cls}`, 'aria-label': label }, icon),
-    multi && h('span', { class: 'who' }, h('i', { class: `sw ${s.who.team.family}` }), agentLabel(s.who)),
-    h('span', { class: 'tx' }, ...text),
-    h('span', { class: 'dur num' }, dur));
-
-    attachTip(li, [
-      multi && (s.who.team.role || s.who.team.name),
-      reads ? L(`读取 ${nFiles} 个文件，共 ${reads.length} 次（点击展开）`, `Read ${nFiles} files in ${reads.length} reads`) : s.kind === 'tool' ? `${toolName(s.tool)} · ${label}` : label,
-      reads ? names.slice(0, 12).join('\n') : (s.path || s.brief),
-      fileClickable && L('点击在侧栏打开此文件', 'Click to open file in side pane'),
-      s.exitCode != null && L(`退出码 ${s.exitCode}`, `Exit code ${s.exitCode}`),
-      dur && L(`耗时 ${dur}`, `Took ${dur}`),
-    ].filter(Boolean).join('\n'));
-
-    const a = arrived(k);
-    list.append(fx(li, k, 'enter', a, { delay: a ? Math.min(n++, 10) * 30 : 0, dur: 340 }));
-    if (reads && open.has(rk)) for (const x of reads) row(x, true);
+  const flowBox = (r, single = false) => {
+    const st = agentState(r), c = r.checklist, active = !r.killed && r.phase !== 'IDLE';
+    const staleNative = c?.source === 'native' && (r.killed || (!r.turnOpen && !r.parked)) && c.done < c.total;
+    const frac = c?.total && !staleNative ? c.done / c.total : (r.killed || !r.turnOpen) ? 1 : null;
+    const dur = active ? fmtDur(now() - (r.turnStartedAt || r.firstAt)) : fmtDur((r.lastActivityAt || 0) - (r.firstAt || 0));
+    return setTip(h('button.fbox', { class: cls(single && 'single', st.cls === 's-err' && 'stall', isBusy(r) && 'live', r._fx?.pill === 'done' && 'justdone'), 'data-key': `fb:${r.id}`, type: 'button', style: `--lc:${levelVar(r.team.depth)}`, onclick: () => openAgent(r.id) },
+      h('span.fb-job', shortJob(r)), r.model && r.model !== teamModel && h('span.fb-model', { class: teamModel && 'odd' }, shortModel(r.model)),
+      h('span.fb-bar', h('span.track', { class: frac == null && active && 'busy' }, frac != null && h('i', { style: `width:${(frac * 100).toFixed(1)}%` })), h('span.num', frac != null ? `${Math.round(frac * 100)}%` : active ? '…' : '—')),
+      h('span.fb-st', { class: st.cls }, st.spin ? h('i.ring') : st.icon, ' ', st.short)),
+    [agentLabel(r) + (r.team.role && r.team.role !== r.team.name ? ` · ${r.team.role}` : ''), r.model, c?.total && L(`进度 ${c.done}/${c.total}`, `Progress ${c.done}/${c.total}`), `${st.label} · ${dur}`, r.brief?.slice(0, 220)].filter(Boolean).join('\n'));
   };
-  for (const s of shown) row(s);
-  const card = h('section', { class: 'card' },
-    h('div', { class: 'card-h' }, h('h2', {}, L('活动记录', 'Activity')),
-      h('span', { class: 'aside' }, multi ? L('全部 agent · 已过滤元工具', 'All agents · clean') : L('已过滤元工具 · 点击打开文件', 'Clean · click files'))),
-    list);
-  if (folded.length > LIMIT) card.append(h('button', { class: 'more', onclick: () => { open.has(key) ? open.delete(key) : open.add(key); render(); } }, open.has(key) ? L('收起', 'Show less') : L(`显示更早的 ${Math.min(folded.length, 120) - LIMIT} 条`, `Show ${Math.min(folded.length, 120) - LIMIT} earlier`)));
-  return card;
+  const mkLink = (key, to = null, at = null) => {
+    const list = to ? (Array.isArray(to) ? to : [to]) : [];
+    return h('div.flink', { class: list.some(isBusy) && 'live', 'data-key': `lk:${key}`, 'aria-hidden': 'true', style: [at != null && `--at:${at}%`, list.length && `--lc:${levelVar(list[0].team.depth)}`].filter(Boolean).join(';') || null }, h('i'));
+  };
+  const mkFanRows = (key, list) => {
+    const cols = Math.min(3, list.length), rows = Array.from({ length: Math.ceil(list.length / cols) }, (_, i) => list.slice(i * cols, (i + 1) * cols));
+    return h('div.fan', { class: rows.length > 1 && 'multi', 'data-key': `fn:${key}`, style: `--cols:${cols}` }, rows.map((row, ri) =>
+      h('div.frow', { 'data-key': `fr:${key}:${ri}`, style: `--busr:${(100 - ((row.length - 0.5) / cols) * 100).toFixed(2)}%` }, row.map((m, j) => h('div.fcell.drop', { 'data-key': `fc:${m.id}`, style: `--lc:${levelVar(m.team.depth)};--i:${j}` }, isBusy(m) && h('i.drip'), flowBox(m))))));
+  };
+  const childFlow = (r, labelled = false) => {
+    const allKids = (kids.get(r.id) || []).slice().sort((a, b) => (a.firstAt || 0) - (b.firstAt || 0)); if (!allKids.length) return [];
+    const out = labelled ? [mkLink(`lb:${r.id}`, allKids), h('div.fan-h.static', { 'data-key': `lh:${r.id}`, style: `--lc:${levelVar(r.team.depth)}` }, h('span.who', shortJob(r)), ' →')] : [];
+    const byType = new Map();
+    for (const c of allKids) if (!c.killed && !c.turnOpen && !c.parked && !levelOf(c) && c.team.family !== 'lead' && !kids.get(c.id)?.length) { const tk = c.subagentType || c.agentName || c.team.family; (byType.get(tk) || byType.set(tk, []).get(tk)).push(c); }
+    const foldedGroups = [...byType].filter(([, l]) => l.length >= 3), foldedSet = new Set(foldedGroups.flatMap(([, l]) => l)), children = allKids.filter((c) => !foldedSet.has(c));
+    const finish = () => {
+      for (const [tk, list] of foldedGroups) {
+        const key = `ep:${r.id}:${tk}`, exp = open.has(key);
+        out.push(mkLink(`el:${key}`, list), h('button.fold-pill', { 'data-key': `ef:${key}`, type: 'button', 'aria-expanded': String(exp), style: `--lc:${levelVar(list[0].team.depth)}`, onclick: toggle(key) }, h('span.caret', { class: exp && 'open' }, '▸'), h('b', tk), h('span.num', `×${list.length} ✓`)));
+        if (exp) out.push(h('div.chips', { 'data-key': `ec:${key}` }, list.map((m) => setTip(h('button.chip', { 'data-key': `epc:${m.id}`, type: 'button', onclick: () => openAgent(m.id) }, `✓ ${shortJob(m)}`), [agentLabel(m), m.model, m.brief?.slice(0, 160)].filter(Boolean).join('\n')))));
+      }
+      return out;
+    };
+    if (!children.length) return finish();
+    const fams = [...new Set(children.map((c) => c.team.family))];
+    if (children.length >= 4 && fams.length >= 2) {
+      for (const fam of FAMILY_ORDER.filter((f) => fams.includes(f))) {
+        const list = children.filter((c) => c.team.family === fam), fin = list.filter((m) => m.killed || !m.turnOpen).length, key = `fam:${r.id}:${fam}`;
+        const folded = open.has(key) ? false : open.has(`-${key}`) ? true : fin === list.length && team.active > 0;
+        out.push(mkLink(`fh:${key}`, list), h('button.fan-h', { 'data-key': `h:${key}`, type: 'button', 'aria-expanded': String(!folded), style: `--lc:${levelVar(r.team.depth)}`, onclick: () => { open.delete(key); open.delete(`-${key}`); open.add(folded ? key : `-${key}`); render(); } },
+          h('span.caret', { class: !folded && 'open' }, '▸'), h('span.who', shortJob(r)), ' → ', h('b', T(FAMILY[fam])), h('span.num', ` ${fin}/${list.length}${fin === list.length ? ' ✓' : list.some(isBusy) ? L(' · 进行中', ' · running') : ''}`)));
+        if (folded) out.push(h('div.chips', { 'data-key': `ch:${key}` }, list.map((m) => h('button.chip', { 'data-key': `cp:${m.id}`, type: 'button', onclick: () => openAgent(m.id) }, `${agentState(m).icon} ${shortJob(m)}`))));
+        else { out.push(mkLink(`fr:${key}`, list), mkFanRows(key, list)); for (const m of list) if (kids.get(m.id)?.length) out.push(...childFlow(m, true)); }
+      }
+      return finish();
+    }
+    if (children.length === 1) { out.push(mkLink(children[0].id, children[0]), flowBox(children[0], true), ...childFlow(children[0])); return finish(); }
+    out.push(mkLink(`fan:${r.id}`, children), mkFanRows(r.id, children));
+    const withKids = children.filter((c) => kids.get(c.id)?.length), cols = Math.min(3, children.length);
+    for (const c of withKids) { const i = children.indexOf(c); out.push(...(withKids.length === 1 && Math.floor(i / cols) === Math.floor((children.length - 1) / cols) ? [mkLink(`sub:${c.id}`, kids.get(c.id), ((i % cols) + 0.5) / cols * 100), ...childFlow(c).slice(1)] : childFlow(c, true))); }
+    return finish();
+  };
+  const root = byId.get(team.rootId), nodes = [flowBox(root, true), ...childFlow(root)];
+  for (const m of liveMembers) if (m.id !== root.id && !(m.team.parentId && liveSet.has(m.team.parentId))) nodes.push(mkLink(m.id, m), flowBox(m, true));
+  if (archived.length > 0) {
+    const aKey = `arch:${team.rootId}`, aOpen = open.has(aKey);
+    nodes.push(h('div.arch-box', { 'data-key': 'arch' },
+      h('button.arch-btn', { type: 'button', 'aria-expanded': String(aOpen), onclick: toggle(aKey) }, h('span.caret', { class: aOpen && 'open' }, '▸'), h('span', L(`已归档 ${archived.length} 个已结束子会话`, `Archived · ${archived.length} ended`))),
+      aOpen && h('div.chips', { 'data-key': 'arch-chips' }, archived.map((m) => setTip(h('button.chip.arch', { 'data-key': `ac:${m.id}`, type: 'button', onclick: () => openAgent(m.id) }, `⊘ ${shortJob(m)}`), [agentLabel(m), m.model, L('已归档 · 点击查看记录', 'Archived · click to inspect')].filter(Boolean).join('\n'))))));
+  }
+  if (!team.active && done === members.length) { nodes.push(mkLink(`end:${team.rootId}`), h('div.fend.land', { 'data-key': 'fend', style: `--lc:${levelVar(0)}` }, L('↩ 回到主会话 · 全部完成', '↩ back to main · all done'))); if (team._done) pendingBurst = true; }
+  return card('team', `◈ ${L('团队拓扑与总进度', 'Team & Progress')}`, h('span.aside.num', L(`${done}/${members.length} 完成 · ${running} 运行中`, `${done}/${members.length} done · ${running} active`)),
+    ck?.total > 0 && h('button.tbar', { 'data-key': 'tbar', type: 'button', 'aria-expanded': String(exp), onclick: toggle(pKey) }, h('span', `${exp ? '▾' : '▸'} ${owner && owner.id !== team.rootId ? L('编排总进度', 'Master progress') : L('阶段进度', 'Progress')}`), h('span.prog', h('i', { style: `width:${(ck.done / ck.total * 100).toFixed(1)}%` })), h('b.num', `${ck.done}/${ck.total} · ${pct(ck.done / ck.total)}`)),
+    ck?.total > 0 && exp && h('div.tbar-list', { 'data-key': 'tbar-list' }, renderTodoList(owner)),
+    h('div.mlegend', { 'data-key': 'mleg' }, depths.map((d) => h('span', { 'data-d': d }, h('i', { style: `background:${levelVar(d)}` }), d === 0 ? L('主会话', 'main') : L(`第${d}层`, `L${d}`), d ? h('span.num', `×${liveMembers.filter((m) => m.team.depth === d).length}`) : null)), teamModel && h('span.mmodel', h('b', shortModel(teamModel)), odd ? L(`（${odd}异）`, ` (${odd} diff)`) : '')),
+    h('div.flow', { 'data-key': 'flow' }, nodes));
+}
+function logCard(members, multi) {
+  const key = `log:${members[0]?.id}`, rows = [], isRead = (s) => s.kind === 'tool' && (s.tool === 'read_file' || s.tool === 'view_file') && s.status === 'DONE';
+  for (const m of members) {
+    const halted = /HALTED|DEAD/.test(levelOf(m) || '');
+    for (const s of m.timeline || []) if (s.kind !== 'user' && !isNoiseStep(s) && !(s.kind === 'think' && !s.final && (s.endedAt - s.startedAt) < 20000)) rows.push({ ...s, status: halted && s.status === 'RUNNING' ? 'UNFINISHED' : s.status, who: m });
+  }
+  if (!rows.length) return null;
+  rows.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  const folded = [];
+  for (const s of rows) {
+    const prev = folded.at(-1), run = prev?.reads ?? (prev && isRead(prev) ? [prev] : null);
+    if (isRead(s) && run && run[0].who === s.who) { const reads = [...run, s]; folded[folded.length - 1] = { kind: 'reads', reads, who: s.who, id: reads.at(-1).id, status: 'DONE', startedAt: run[0].startedAt, ms: reads.reduce((t, x) => t + Math.max(0, (x.endedAt - x.startedAt) || 0), 0) }; }
+    else folded.push(s);
+  }
+  const LIMIT = 10, shown = open.has(key) ? folded.slice(0, 120) : folded.slice(0, LIMIT), canOpen = !!window.BV_HOST?.openFile, items = [];
+  const emitRow = (s, sub = false) => {
+    const reads = s.kind === 'reads' ? s.reads : null, rk = `${reads ? 'g' : sub ? 's' : 'r'}:${s.who.id}:${s.id}`, expKey = `rd:${rk}`;
+    if (fresh) screenInitial.add(rk);
+    const [icon, c, lblPair] = s.kind === 'think' ? ['·', 's-idle', ['回复', 'Reply']] : STATUS[s.status] || STATUS.DONE;
+    const label = T(lblPair), ms = reads ? s.ms : s.endedAt - s.startedAt, dur = Number.isFinite(ms) && ms >= 1000 ? fmtDur(ms) : '';
+    const names = reads && [...new Set(reads.slice().reverse().map((x) => x.brief?.replace(/:\d+-\d*$/, '')).filter(Boolean))], nFiles = reads && (names.length || reads.length);
+    const fileClick = !reads && canOpen && !!s.path, expanded = !!(reads && open.has(expKey)), lexpKey = `lexp:${rk}`, rowExp = !reads && !fileClick && open.has(lexpKey);
+    const act = reads ? onAct(toggle(expKey)) : fileClick ? onAct(() => window.BV_HOST.openFile(s.path).then((res) => { if (res?.isError) showToast(L('当前视图不支持侧栏打开文件', 'Cannot open file in this view')); })) : onAct(toggle(lexpKey));
+    const text = reads ? [h('span.tool', toolName('read_file')), h('span.caret', expanded ? '▾' : '▸'), L(`${nFiles} 个文件：`, `${nFiles} file${nFiles > 1 ? 's' : ''}: `), names.slice(0, 3).join(L('、', ', ')), names.length > 3 ? L(' 等', ' …') : '']
+      : s.kind === 'tool' ? [fileClick && h('span.fdot', { 'aria-hidden': 'true' }), h('span.tool', toolName(s.tool)), s.brief] : [s.brief || L('回复完成', 'Replied')];
+    items.push(setTip(h('li', { class: cls(reads ? 'tool reads' : s.kind, !multi && 'solo', sub && 'sub', fileClick && 'file-row', rowExp && 'exp', !screenInitial.has(rk) && 'enter'), 'data-key': rk, tabindex: act ? 0 : null, role: act ? 'button' : null, 'aria-expanded': reads || !fileClick ? String(reads ? expanded : rowExp) : null, onclick: act, onkeydown: act },
+      h('span.tm.num', sub ? '' : clock(s.startedAt)), h('span.ic', { class: c, 'aria-label': label }, icon), multi && h('span.who', agentLabel(s.who)), h('span.tx', ...text), h('span.dur.num', dur)),
+    [multi && (s.who.team.role || s.who.team.name), reads ? L(`读取 ${nFiles} 个文件，共 ${reads.length} 次（点击展开）`, `Read ${nFiles} files in ${reads.length} reads`) : s.kind === 'tool' ? `${toolName(s.tool)} · ${label}` : label,
+      reads ? names.slice(0, 12).join('\n') : (s.path || s.brief), fileClick && L('点击在侧栏打开此文件', 'Click to open file in side pane'), s.exitCode != null && L(`退出码 ${s.exitCode}`, `Exit code ${s.exitCode}`), dur && L(`耗时 ${dur}`, `Took ${dur}`)].filter(Boolean).join('\n')));
+    if (expanded) for (const x of reads) emitRow(x, true);
+  };
+  for (const s of shown) emitRow(s);
+  return card('log', L('活动记录', 'Activity'), h('span.aside', multi ? L('全部 agent · 已过滤元工具', 'All agents · clean') : L('已过滤元工具 · 点击打开文件', 'Clean · click files')),
+    h('ul.log', items), folded.length > LIMIT && h('button.more', { type: 'button', onclick: toggle(key) }, open.has(key) ? L('收起', 'Show less') : L(`显示更早的 ${Math.min(folded.length, 120) - LIMIT} 条`, `Show ${Math.min(folded.length, 120) - LIMIT} earlier`)));
 }
 
-// ---------- screens ----------
-function teamStatus(team, members) {
-  const worst = members.filter((m) => levelOf(m)).sort((a, b) => RANK[levelOf(b)] - RANK[levelOf(a)])[0];
-  if (worst && levelOf(worst) !== 'SLOW') return { label: levelLabel(levelOf(worst)), pill: LEVEL[levelOf(worst)].cls };
-  if (team.active) return { label: worst ? levelLabel('SLOW') : L('运行中', 'Running'), pill: worst ? 'slow' : 'run' };
-  const root = byId.get(team.rootId);
-  return root?.turnOpen ? { label: L('空闲', 'Idle'), pill: '' } : { label: L('已完成', 'Done'), pill: 'done' };
-}
-
-function taskScreen(team) {
-  const members = team.memberIds.map((id) => byId.get(id)).filter(Boolean);
-  const root = byId.get(team.rootId);
-  if (!root) return [h('div', { class: 'empty' }, L('切换会话数据加载中…', 'Loading conversation…'))];
-  const out = [];
-  const alerts = members.filter((m) => levelOf(m) && levelOf(m) !== 'STOPPED').sort((a, b) => RANK[levelOf(b)] - RANK[levelOf(a)]).slice(0, 4);
-  if (alerts.length) out.push(alertStack(alerts, team.isTeam));
-  if (team.isTeam) out.push(teamCard(team, members));
-  else out.push(nowCard(root));
-  out.push(logCard(members, team.isTeam));
-  return out;
-}
-
+// ---------- 4. Screens, Render Loop & Bootstrap ----------
 function agentScreen(team, r) {
-  const st = agentState(r);
-  const t = r.team;
-  const lead = t.parentId && byId.get(t.parentId);
-  const reports = (state.runs || []).filter((x) => x.team?.parentId === r.id).length;
-  const meta = [r.model, t.role && t.role !== t.name && t.role,
-    lead && h('button', { class: 'linkish', onclick: () => go(() => { detailId = lead.team.depth === 0 ? null : lead.id; render(); }, 'back') }, L('上级：', 'Reports to: '), agentLabel(lead)),
-    reports > 0 && L(`下属 ${reports} 个`, `${reports} reports`)]
-    .filter(Boolean).map((x) => (x instanceof Node ? x : h('span', {}, x)));
-  const pill = h('span', { class: `pill ${st.pill}` }, h('span', { class: 'dot' }), st.label);
+  const st = agentState(r), t = r.team, lead = t.parentId && byId.get(t.parentId), c = r.checklist;
+  const reports = (state.runs || []).filter((x) => x.team?.parentId === r.id).length, hdrTitle = t.depth === 0 ? teamLabel(team) : t.name;
+  const meta = [r.model, t.role && t.role !== t.name && t.role, lead && h('button.linkish', { type: 'button', onclick: () => go(() => { detailId = lead.team.depth === 0 ? null : lead.id; render(); }, 'back') }, L('上级：', 'Reports to: '), agentLabel(lead)), reports > 0 && L(`下属 ${reports} 个`, `${reports} reports`)].filter(Boolean).map((x) => (x instanceof Node ? x : h('span', x)));
   return [
-    h('div', { class: 'card head' },
-      h('button', { class: 'back', onclick: () => go(() => { detailId = null; render(); }, 'back') }, L('← 返回团队', '← Back to team')),
-      h('div', { class: 't' }, h('h1', { title: t.depth === 0 ? team.title : t.name }, t.depth === 0 ? team.title : t.name), pill),
-      meta.length && h('div', { class: 'meta' }, meta)),
-    levelOf(r) && levelOf(r) !== 'STOPPED' && h('div', { class: 'alerts' }, alertCard(r)),
-    r.brief && h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, L('分配的任务', 'Assigned task'))), h('div', { class: 'ink2' }, r.brief)),
-    checklistCard(r, { title: L('它的进度', 'Its progress') }),
-    nowCard(r),
-    logCard([r], false),
+    h('div.card.head', { 'data-key': 'ahead' }, h('button.back', { type: 'button', onclick: () => go(() => { detailId = null; render(); }, 'back') }, L('← 返回团队', '← Back to team')),
+      h('div.t', h('h1', { title: hdrTitle }, hdrTitle), h('span.pill', { class: st.pill }, h('span.dot'), st.label)), meta.length > 0 && h('div.meta', meta)),
+    levelOf(r) && levelOf(r) !== 'STOPPED' && h('div.alerts', { 'data-key': 'alerts' }, alertCard(r)),
+    r.brief && card('brief', L('分配的任务', 'Assigned task'), null, h('div.ink2', r.brief)),
+    c && (c.items.length || c.note) && card('ck', L('它的进度', 'Its progress'), c.total && h('span.aside.num', `${c.done} / ${c.total}${c.done === c.total ? L(' · 完成', ' · done') : ''}`), c.items.length ? renderTodoList(r) : h('div.ink2', L('最新进展：', 'Latest: '), c.note)),
+    nowCard(r), logCard([r], false),
   ];
 }
 
 function render() {
   if (!state) return;
   byId = new Map([...runCache, ...(state.runs || []).map((r) => [r.id, r])]);
-  renderLang();
-  const live = state.ls?.ok;
-  const conn = $('conn');
-  conn.className = `conn ${live ? 'live' : 'off'}`;
-  conn.querySelector('.conn-txt').textContent = live ? '' : L('仅文件', 'Files only');
+  langBtn.hidden = false; setText(langBtn, LANG === 'zh' ? 'EN' : '中');
+  const langTip = L(`切换到 English（当前：${state.langAuto ? '跟随 Antigravity' : '手动选择'}；按住 Option 点击恢复跟随）`, `Switch to 中文 (now: ${state.langAuto ? 'following Antigravity' : 'manual'}; Option-click to follow Antigravity)`);
+  langBtn.title = langTip; langBtn.setAttribute('aria-label', langTip);
+  const live = state.ls?.ok, conn = $('conn');
+  setCls(conn, `conn ${live ? 'live' : 'off'}`); setText(conn.querySelector('.conn-txt'), live ? '' : L('仅文件', 'Files only'));
   conn.title = live ? L(`已连接 Antigravity ${state.ls?.lsVersion || ''}`, `Connected to Antigravity ${state.ls?.lsVersion || ''}`).trim() : (state.ls?.error || L('未连接 Antigravity', 'Offline'));
   renderUsage();
 
-  const team = pickTeam();
-  renderPicker(team);
-  const convHead = $('conv-head');
-  const main = $('run');
-  if (!team) {
-    convHead.classList.add('hidden');
-    syncCosmos('idle');
-    renderContext(null);
-    main.replaceChildren(h('div', { class: 'empty' }, L('还没有发现 Antigravity 会话', 'No Antigravity conversations yet')));
-    settle();
-    return;
-  }
-
-  const members = team.memberIds.map((id) => byId.get(id)).filter(Boolean);
-  const root = byId.get(team.rootId);
+  const { team, activeTeam } = pickTeam(), convHead = $('conv-head'), pinBtn = $('pin-back'), main = $('run');
+  if (!team) { convHead.classList.add('hidden'); pinBtn.hidden = true; syncCosmos('idle'); renderContext(null); morphChildren(main, [h('div.empty', { 'data-key': 'empty' }, L('还没有发现 Antigravity 会话', 'No Antigravity conversations yet'))]); booted = true; return; }
+  const showPin = !!(pinnedId && (!activeTeam || team.rootId !== activeTeam.rootId));
+  pinBtn.hidden = !showPin;
+  if (showPin) { pinBtn.title = activeTeam ? L(`返回当前会话：${teamLabel(activeTeam)}`, `Back to active: ${teamLabel(activeTeam)}`) : ''; morphChildren(pinBtn, [h('span', L('↩ 返回当前会话', '↩ Back to active')), h('kbd', 'Esc')]); }
+  const members = team.memberIds.map((id) => byId.get(id)).filter(Boolean), root = byId.get(team.rootId);
   const agent = detailId && team.memberIds.includes(detailId) ? byId.get(detailId) : null;
   if (!agent) detailId = null;
-
   convHead.classList.toggle('hidden', !!agent);
-  if (!agent) renderConvHeader(team, root, members);
-  else syncCosmos(agentState(agent).pill || 'idle');
-
-  const others = (state.teams || []).filter((t) => t.rootId !== team.rootId && ALERT.has(t.worst) && recent(t));
-  const banner = others.length > 0 && h('button', {
-    class: 'others', type: 'button',
-    onclick: () => go(() => { manualAt = state.focus?.at ?? 0; manualFocusId = state.focus?.id ?? null; selected = others[0].rootId; detailId = null; syncServerFocus(selected); render(); }),
-  }, h('span', {}, L(`⚠ 另有 ${others.length} 个会话异常：${others[0].title}`, `⚠ ${others.length} other alert${others.length > 1 ? 's' : ''}: ${others[0].title}`)), h('span', {}, L('切换 →', 'View →')));
-
+  agent ? syncCosmos(agentState(agent).pill || 'idle') : renderConvHeader(team, root, members);
   const screen = `${team.rootId}/${agent?.id || ''}`;
-  fresh = screen !== lastScreen;
-  lastScreen = screen;
-  renderContext(agent || root);
-  const parts = [banner, ...(agent ? agentScreen(team, agent) : taskScreen(team))].filter(Boolean);
-  parts.forEach((el, i) => fx(el, `boot:${i}`, 'rise', !booted, { delay: 40 + i * 45, dur: 400 }));
-  main.replaceChildren(...parts);
-  document.title = (state.teams || []).some((t) => ALERT.has(t.worst) && recent(t)) ? '⚠ Better View' : 'Better View';
-  settle();
-}
-
-let lastScreen = null;
-let booted = false;
-function settle() {
+  fresh = screen !== lastScreen; lastScreen = screen; if (fresh) screenInitial.clear();
+  renderContext(agent || root); pendingBurst = false;
+  const swBtn = $('sw-btn'), canSw = (state.teams || []).length > 1;
+  swBtn.hidden = !canSw; swBtn.setAttribute('aria-expanded', String(open.has('sess-menu'))); swBtn.setAttribute('aria-label', L('切换会话', 'Switch session'));
+  const dropItem = (key, clsName, lbl, right, onClick) => h('button.drop-it', { class: clsName, 'data-key': key, type: 'button', role: 'menuitem', onclick: onClick }, h('i.sdot'), h('span.sp', lbl), h('span.dm', right));
+  const sessMenu = canSw && !agent && open.has('sess-menu') && h('div.drop-list', { 'data-key': 'sess-menu', role: 'menu' }, (state.teams || []).slice(0, 10).map((t) => {
+    const cur = t.rootId === team.rootId, lv = OTHER_ALERT.has(t.worst) && recent(t) ? LEVEL[t.worst] : null;
+    return dropItem(`sm:${t.rootId}`, cls(cur && 'cur', lv ? lv[3] : t.active ? 'run' : 'done'), teamLabel(t), lv ? T(lv[1]) : cur ? '✓' : t.active ? L('运行中', 'active') : '', () => pinSession(t.rootId === activeTeam?.rootId ? null : t.rootId));
+  }));
+  const notifyBar = state.notify?.status === 'denied' && !open.has('nh-dismiss') && h('div.nbar', { 'data-key': 'nbar', role: 'status', title: L('点击打开「系统设置 → 通知 → Better View」', 'Click to open System Settings > Notifications > Better View') },
+    h('button.nbar-go', { type: 'button', onclick: () => window.BV_HOST?.callTool('open_notify_settings', {}).catch(() => showToast(L('请手动前往「系统设置 → 通知 → Better View」', 'Open System Settings > Notifications > Better View'))) }, L('🔕 系统通知未开启 · 点此去系统设置开启 →', '🔕 Notifications off · Open System Settings →')),
+    h('button.nbar-x', { type: 'button', 'aria-label': L('收起提示', 'Dismiss'), onclick: () => { open.add('nh-dismiss'); render(); } }, '×'));
+  const others = (state.teams || []).filter((t) => t.rootId !== team.rootId && OTHER_ALERT.has(t.worst) && recent(t)), omOpen = others.length > 1 && open.has('others-menu');
+  const banner = others.length > 0 && h('button.others', { 'data-key': 'others', type: 'button', title: teamLabel(others[0]), 'aria-expanded': others.length > 1 ? String(omOpen) : null, onclick: others.length > 1 ? toggle('others-menu') : () => pinSession(others[0].rootId) },
+    h('span', L(`⚠ 另有 ${others.length} 个会话需关注：${teamLabel(others[0])}`, `⚠ ${others.length} other alert${others.length > 1 ? 's' : ''}: ${teamLabel(others[0])}`)), h('span.go-lbl', others.length > 1 ? (omOpen ? '▾' : '▸') : L('查看 →', 'Inspect →')));
+  const othersMenu = omOpen && h('div.drop-list', { 'data-key': 'others-menu', role: 'menu' }, others.map((o) => dropItem(`om:${o.rootId}`, (LEVEL[o.worst] || LEVEL.HALTED)[3], teamLabel(o), `${T((LEVEL[o.worst] || LEVEL.HALTED)[1])} →`, () => pinSession(o.rootId))));
+  const alerts = !agent && root ? members.filter((m) => !m.killed && levelOf(m) && levelOf(m) !== 'STOPPED').sort((a, b) => levelRank(levelOf(b)) - levelRank(levelOf(a))).slice(0, 4) : [];
+  const body = agent ? agentScreen(team, agent) : !root ? [h('div.empty', { 'data-key': 'empty' }, L('切换会话数据加载中…', 'Loading conversation…'))] : [alertStack(alerts, team.isTeam), team.isTeam ? teamCard(team, members) : nowCard(root), logCard(members, team.isTeam)];
+  const parts = [sessMenu, notifyBar, banner, othersMenu, ...body].filter(Boolean);
+  if (!booted && !calm()) parts.forEach((el, i) => { el.classList.add('rise'); el.style.setProperty('--d', `${30 + i * 35}ms`); });
+  morphChildren(main, parts);
+  if (tipOwner && tip.style.display !== 'none') tipOwner.isConnected && tipMap.has(tipOwner) ? renderTip(tipOwner) : hideTip();
+  if (pendingBurst) requestAnimationFrame(() => setTimeout(() => burst(main.querySelector('.fend'), 14), 160));
+  document.title = (state.teams || []).some((t) => OTHER_ALERT.has(t.worst) && recent(t)) ? '⚠ Better View' : 'Better View';
   booted = true;
-  if (tipOwner && !tipOwner.isConnected) {
-    let el = pointer && document.elementFromPoint(...pointer);
-    while (el && !tips.has(el)) el = el.parentElement;
-    if (el) showTip(el, tips.get(el), ...pointer);
-    else hideTip();
-  }
-  syncLoops();
-  for (const f of afterRender.splice(0)) f();
 }
 
-function noteChanges() {
-  for (const r of state.runs || []) {
-    const lv = levelOf(r) || '';
-    const pill = agentState(r).pill;
-    r._fx = { lv: changed(`lv:${r.id}`, lv) ? lv : null, pill: changed(`pill:${r.id}`, pill) ? pill : null };
-  }
-  for (const t of state.teams || []) {
-    const ms = t.memberIds.map((id) => byId.get(id)).filter(Boolean);
-    const allDone = !t.active && ms.length > 0 && ms.every((m) => !m.turnOpen);
-    t._done = changed(`tdone:${t.rootId}`, allDone) && allDone;
-  }
-}
-
-setInterval(() => {
-  for (const el of document.querySelectorAll('[data-since]')) el.textContent = fmtDur(now() - Number(el.dataset.since));
-  for (const el of document.querySelectorAll('[data-ago]')) el.textContent = ago(now() - Number(el.dataset.ago));
-}, 1000);
-
-let dataSig = '';
-let held = null;
-const HOLD_MS = 30_000;
-function selecting() {
-  const sel = document.getSelection?.();
-  return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && document.body.contains(sel.anchorNode) && !tip.contains(sel.anchorNode);
-}
+setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) setText(el, fmtDur(now() - Number(el.dataset.since))); for (const el of document.querySelectorAll('[data-reset]')) setText(el, fmtReset(Number(el.dataset.reset), true)); }, 1000);
+document.addEventListener('selectionchange', () => { if (held && !selecting()) accept(held.s); });
 function accept(s) {
-  if (selecting()) {
-    held = { s, since: held?.since ?? performance.now() };
-    if (performance.now() - held.since < HOLD_MS) return;
-  }
-  held = null;
-  skew = s.now - Date.now();
-  const sig = JSON.stringify(s, (k, v) => (k === 'now' || k === 'rev' ? undefined : k === 'bgQuiet' && v ? Object.keys(v) : v));
-  if (sig === dataSig && state) { state.now = s.now; return; }
-  dataSig = sig;
-  state = s;
-  if (s.lang === 'zh' || s.lang === 'en') { LANG = s.lang; setDocLang(); }
-  for (const r of s.runs || []) {
-    runCache.delete(r.id);
-    runCache.set(r.id, r);
-  }
+  if (selecting()) { held = { s, since: held?.since ?? performance.now() }; if (performance.now() - held.since < 30_000) return; }
+  held = null; skew = s.now - Date.now();
+  if (state && s.rev != null && s.rev === state.rev && s.focusedTeamId === state.focusedTeamId) { state.now = s.now; return; }
+  state = s; if (s.lang === 'zh' || s.lang === 'en') { LANG = s.lang; setDocLang(); }
+  for (const r of s.runs || []) { runCache.delete(r.id); runCache.set(r.id, r); }
   while (runCache.size > 12) runCache.delete(runCache.keys().next().value);
   byId = new Map((s.runs || []).map((r) => [r.id, r]));
-  noteChanges();
-  heartbeat(s);
-  render();
+  for (const r of s.runs || []) { const lv = levelOf(r) || '', p = agentState(r).pill; r._fx = { lv: changed(`lv:${r.id}`, lv) ? lv : null, pill: changed(`pill:${r.id}`, p) ? p : null }; }
+  for (const t of s.teams || []) { const ms = t.memberIds.map((id) => byId.get(id)).filter(Boolean), d = !t.active && ms.length > 0 && ms.every((m) => m.killed || !m.turnOpen); t._done = changed(`tdone:${t.rootId}`, d) && d; }
+  const sig = (s.runs || []).map((r) => `${r.id}:${r.lastActivityAt}:${r.phase}:${r.checklist?.done ?? ''}`).join('|');
+  const dot = $('conn').firstElementChild;
+  if (sig !== pulseSig && dot && !calm()) { dot.classList.remove('beat'); void dot.offsetWidth; dot.classList.add('beat'); }
+  pulseSig = sig; render();
 }
-document.addEventListener('selectionchange', () => { if (held && !selecting()) accept(held.s); });
-
-let gotState = false;
-let lastError = '';
-function showConn(text, title = '') {
-  const conn = $('conn');
-  conn.className = 'conn off';
-  conn.querySelector('.conn-txt').textContent = text;
-  conn.title = title;
+const showConn = (text, title = '') => { const c = $('conn'); setCls(c, 'conn off'); setText(c.querySelector('.conn-txt'), text); c.title = title; };
+showConn(L('连接中…', 'Connecting…'));
+loadTimer = setTimeout(() => { if (!gotState) morphChildren($('run'), [h('div.empty', { 'data-key': 'empty' }, L('加载中', 'Loading'), h('span.dots', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')))]); }, 180);
+setTimeout(() => { if (!gotState) showConn(L('未收到数据', 'No data'), lastError || 'mcp: timeout'); }, 10000);
+if (!window.BV_HOST) showConn(L('未连接宿主', 'No host'));
+else {
+  window.BV_HOST.onLocale = (loc) => { if (!state && loc) { LANG = /^zh/i.test(loc) ? 'zh' : 'en'; setDocLang(); } };
+  window.BV_HOST.onTick = (t) => { if (Number.isFinite(t)) skew = t - Date.now(); };
+  window.BV_HOST.start((s) => { gotState = true; clearTimeout(loadTimer); accept(s); }, (e) => { lastError = `mcp: ${e?.message || e}`; showConn(gotState ? L('重连中…', 'Retrying…') : L('加载中…', 'Loading…'), lastError); });
 }
-function received(s) { gotState = true; accept(s); }
-function failed(mode, err) {
-  lastError = `${mode}: ${err?.message || err}`;
-  showConn(gotState ? L('重连中…', 'Retrying…') : L('加载中…', 'Loading…'), lastError);
-}
-
-function connect() {
-  const mode = window.BV_HOST ? 'mcp' : TOKEN ? 'sidecar' : 'sse';
-  showConn(L('连接中…', 'Connecting…'));
-  $('run').firstChild.replaceChildren(L('加载中', 'Loading'), h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')));
-  setTimeout(() => { if (!gotState) showConn(L('未收到数据', 'No data'), lastError || `${mode}: timeout`); }, 10000);
-
-  if (mode === 'mcp') {
-    window.BV_HOST.onLocale = (locale) => { if (!state && locale) { LANG = /^zh/i.test(locale) ? 'zh' : 'en'; setDocLang(); } };
-    window.BV_HOST.onTick = (t) => { if (Number.isFinite(t)) skew = t - Date.now(); };
-    return window.BV_HOST.start(received, (err) => failed(mode, err));
-  }
-  if (mode === 'sidecar') {
-    const poll = async () => {
-      try {
-        const q = requestedFocus ? `?focus=${encodeURIComponent(requestedFocus)}` : '';
-        const res = await fetch(`api/state${q}`, { headers: { 'X-Sidecar-Token': TOKEN }, cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        received(await res.json());
-      } catch (err) { failed(mode, err); }
-      setTimeout(poll, 2000);
-    };
-    return poll();
-  }
-  const es = new EventSource('api/events');
-  es.onmessage = (e) => received(JSON.parse(e.data));
-  es.onerror = () => { failed(mode, 'event stream error'); showConn(L('已断开', 'Disconnected'), lastError); };
-}
-connect();

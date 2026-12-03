@@ -2,8 +2,8 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "better-view",
   "displayName": "Better View",
-  "version": "0.7.0",
-  "description": "Aurora Glass Antigravity side panel: state-gated Gemini cosmic aura (0 idle cost), concentric weekly/5h quota rings, context health & quick /compact, thinking effort guard, stall & runaway alerts, native-icon notifications, and Teamwork topology.",
+  "version": "0.9.2",
+  "description": "Read-only Aurora Glass Antigravity MCP App side panel: event-driven idle, concentric weekly/5h quota rings, context breakdown, zero-noise deterministic alerts, macOS native notifications, and universal Swarm/Teamwork multi-agent topology.",
   "license": "MIT",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

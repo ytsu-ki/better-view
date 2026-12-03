@@ -1,19 +1,13 @@
-// The panel as one self-contained HTML document: index.html with style.css and app.js inlined.
-// Both embedded hosts need this: an MCP App frame has no network at all, and the sidecar gateway only
-// lets through requests that carry the host's token (the iframe URL has it; relative style.css/app.js
-// requests would not, and the gateway answers them 401). `bridge` adds the MCP Apps postMessage bridge.
-
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-
-export const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
-
-export function inlinePage({ bridge = false, uiDir = UI_DIR } = {}) {
-  const read = (f) => readFileSync(join(uiDir, f), 'utf8');
-  const safe = (js) => js.replace(/<\/script/gi, '<\\/script');
-  const scripts = (bridge ? `<script>\n${safe(read('mcp-bridge.js'))}\n</script>\n` : '') + `<script type="module">\n${safe(read('app.js'))}\n</script>`;
-  return read('index.html')
-    .replace(/<link rel="stylesheet" href="style.css">/, () => `<style>\n${read('style.css')}\n</style>`)
-    .replace(/<script src="app.js" type="module"><\/script>/, () => scripts);
+export const UI_DIR = fileURLToPath(new URL('../ui', import.meta.url));
+const cache = new Map(), esc = (s) => s.replace(/<\/script/gi, '<\\/script');
+const trim = (s, css) => (css ? s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]+/gm, '').replace(/\n+/g, '\n').replace(/([{};,])\s+/g, '$1').replace(/\s+([{}])/g, '$1') : s.replace(/^[ \t]*\/\/.*$/gm, '').replace(/^[ \t]+/gm, '').replace(/\n+/g, '\n'));
+export function inlinePage(opts = {}) {
+  const { uiDir = UI_DIR, bridge = true } = typeof opts === 'string' ? { uiDir: opts } : opts || {};
+  const files = ['index.html', 'style.css', ...(bridge ? ['mcp-bridge.js'] : []), 'app.js'], key = `${uiDir}|${+!!bridge}`;
+  const sig = files.map((f) => statSync(`${uiDir}/${f}`)).map((s) => `${s.mtimeMs}:${s.size}`).join();
+  if (cache.get(key)?.sig === sig) return cache.get(key).html;
+  const [h, css, ...js] = files.map((f) => readFileSync(`${uiDir}/${f}`, 'utf8'));
+  return cache.set(key, { sig, html: h.replace('<link rel="stylesheet" href="style.css">', () => `<style>\n${trim(css, true)}\n</style>`).replace('<script src="app.js" type="module"></script>', () => `${bridge ? `<script>\n${esc(trim(js[0]))}\n</script>\n` : ''}<script type="module">\n${esc(trim(js.at(-1)))}\n</script>`) }).get(key).html;
 }

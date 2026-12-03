@@ -1,50 +1,25 @@
-// Incremental reader for append-only JSONL files (transcript.jsonl).
-// Keeps a byte offset, buffers a trailing partial line, and resets if the file shrinks.
-
 import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
 export class JsonlTailer {
-  constructor(file) {
-    this.file = file;
-    this.offset = 0;
-    this.partial = '';
-    this.mtimeMs = 0;
-    this.reset = false; // set when the file shrank and reading started over: the caller drops what it built
-    // a read can end inside a multi-byte character (a write still in progress): keep its bytes for the next one
-    this.decoder = new StringDecoder('utf8');
-  }
+  constructor(file) { Object.assign(this, { file, offset: 0, partial: '', mtimeMs: 0, reset: false, decoder: new StringDecoder('utf8') }); }
 
-  /** Returns rows appended since the last call ([] if none). Never throws on a missing file. */
   poll() {
     let st;
     try { st = statSync(this.file); } catch { return []; }
-    if (st.size < this.offset) { this.offset = 0; this.partial = ''; this.decoder = new StringDecoder('utf8'); this.reset = true; } // truncated or replaced
+    if (st.size < this.offset) Object.assign(this, { offset: 0, partial: '', reset: true, decoder: new StringDecoder('utf8') });
     if (st.size === this.offset) return [];
     this.mtimeMs = st.mtimeMs;
-
-    const fd = openSync(this.file, 'r');
-    let text;
+    const fd = openSync(this.file, 'r'), buf = Buffer.alloc(st.size - this.offset);
+    let read = 0;
     try {
-      const len = st.size - this.offset;
-      const buf = Buffer.alloc(len);
-      let read = 0;
-      while (read < len) {
-        const n = readSync(fd, buf, read, len - read, this.offset + read);
-        if (n === 0) break;
-        read += n;
-      }
-      this.offset += read;
-      text = this.partial + this.decoder.write(buf.subarray(0, read));
+      for (let n; read < buf.length && (n = readSync(fd, buf, read, buf.length - read, this.offset + read));) read += n;
     } finally { closeSync(fd); }
-
-    const lines = text.split('\n');
-    this.partial = lines.pop(); // '' when text ended with a newline
+    this.offset += read;
+    const lines = (this.partial + this.decoder.write(buf.subarray(0, read))).split('\n');
+    this.partial = lines.pop();
     const rows = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try { rows.push(JSON.parse(line)); } catch { /* skip corrupt line */ }
-    }
+    for (const l of lines) if (l.trim()) try { rows.push(JSON.parse(l)); } catch {}
     return rows;
   }
 }

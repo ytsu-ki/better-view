@@ -37,15 +37,16 @@ test('reducer reads team identity: parent, own name, spawned children with roles
   assert.equal(interviewer.agentName, 'interviewer', 'name from the metadata directory when there is no "You are"');
 });
 
-test('reducer keeps one checklist item per user request when no progress file exists', () => {
+test('reducer tracks latest prompt across superseded user turns without carrying legacy turns array', () => {
   const r = run(id(1), [
     { type: 'USER_INPUT', created_at: at(0), content: '<USER_REQUEST>做个动画</USER_REQUEST>' },
     { type: 'PLANNER_RESPONSE', created_at: at(5), content: 'done', tool_calls: [] },
     { type: 'USER_INPUT', created_at: at(9), content: '<USER_REQUEST>还有多少轮</USER_REQUEST>' },
     { type: 'USER_INPUT', created_at: at(12), content: '<USER_REQUEST>算了，先移动文件</USER_REQUEST>' },
   ]);
-  assert.deepEqual(r.turns.map((t) => [t.text, t.done]), [['做个动画', true], ['还有多少轮', 'superseded'], ['算了，先移动文件', false]]);
-  assert.equal(snapshot(r, T0 + 20_000).turns.length, 3);
+  assert.equal(r.prompt, '算了，先移动文件');
+  assert.equal(r.turnStartedAt, T0 + 12_000);
+  assert.equal(snapshot(r, T0 + 20_000).turns, undefined);
 });
 
 test('tool briefs for the real Antigravity file tools show the file, not the full path', () => {

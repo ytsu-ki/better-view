@@ -1,12 +1,10 @@
 // Tests for Better View v0.7.0: concentric weekly/5h dual quota rings (no bogus Shared pool),
-// same-ms focus() tie-breaking for conversation switching, PreInvocation once-per-conversation hook,
-// BetterViewNotify.app selection + osascript fallback, eager MCP config, and Aurora Glass UI structure.
+// same-ms focus() tie-breaking for conversation switching, project resolution, and Aurora Glass UI bundle.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -15,8 +13,8 @@ process.env.BETTER_VIEW_AG_DIR = AG;
 process.env.BETTER_VIEW_NO_HUB = '1';
 process.env.BETTER_VIEW_CACHE = join(AG, 'models.json');
 
-const { Store, normalizeQuota, modelQuotas, quotaFamilies } = await import('../sidecars/panel/lib/store.mjs');
-const { notify } = await import('../sidecars/panel/lib/notify.mjs');
+const { Store, normalizeQuota, modelQuotas, quotaFamilies, convLabel } = await import('../sidecars/panel/lib/store.mjs');
+const { loadProjects, convSummaries, workspaceName, resolveProjectName } = await import('../sidecars/panel/lib/ctxdb.mjs');
 const { appHtml } = await import('../mcp/server.mjs');
 
 test('dual quota rings: Orchestrator (Neon/Carbon) merges into Gemini, zero Shared pool, explicit weekly & fiveHour', () => {
@@ -114,140 +112,28 @@ test('focus() breaks Antigravity same-millisecond blur+focus timestamp ties clea
   assert.equal(store.focus().id, B, 'same-ms switch back leaves A and picks B');
 });
 
-test('PreInvocation hook fires once per conversationId (new & existing), skips subagents & /compact', () => {
-  const hook = join(ROOT, 'hooks/session-start.sh');
-  const hookDir = join(AG, 'hook-markers');
-  const runHook = (payload, extraEnv = {}) => JSON.parse(execFileSync('/bin/sh', [hook], {
-    input: JSON.stringify(payload),
-    env: { PATH: '/usr/bin:/bin', BETTER_VIEW_HOOK_DIR: hookDir, ...extraEnv },
-    encoding: 'utf8',
-  }));
-
-  // Existing conversation conv-1: fires on first PreInvocation, silent on second
-  const first = runHook({ hookEventName: 'PreInvocation', conversationId: 'conv-1', invocationNum: 7, lastUserInput: 'Fix bug' });
-  assert.equal(first.injectSteps.length, 1);
-  assert.match(first.injectSteps[0].systemMessage.systemMessage, /mcp_better-view_view_open/);
-  assert.equal(first.injectSteps[0].systemMessage.metadata, undefined);
-  assert.deepEqual(runHook({ hookEventName: 'PreInvocation', conversationId: 'conv-1', invocationNum: 8, lastUserInput: 'Next turn' }), {}, 'second turn in same conv is silent');
-
-  // Another conversation conv-2: fires once independently
-  const secondConv = runHook({ hookEventName: 'PreInvocation', conversationId: 'conv-2', invocationNum: 1, lastUserInput: 'Hello' });
-  assert.equal(secondConv.injectSteps.length, 1);
-
-  // Subagent & /compact & kill switch
-  assert.deepEqual(runHook({ hookEventName: 'PreInvocation', conversationId: 'conv-3', lastUserInput: '' }), {});
-  assert.deepEqual(runHook({ hookEventName: 'PreInvocation', conversationId: 'conv-4', lastUserInput: '/compact' }), {});
-  assert.deepEqual(runHook({ hookEventName: 'PreInvocation', conversationId: 'conv-5', lastUserInput: 'Hi' }, { BETTER_VIEW_AUTO_OPEN: '0' }), {});
-});
-
-test('notify() prefers BetterViewNotify.app, falls back to osascript on exec error, respects macOS denial', { skip: process.platform !== 'darwin' }, () => {
-  const calls = [];
-  const fakeRunOk = (cmd, args, opts, cb) => { calls.push([cmd, args]); cb?.(null); };
-  notify('Title', 'Sub', 'Body', fakeRunOk, { bin: '/fake/BetterViewNotify' });
-  assert.deepEqual(calls, [['/fake/BetterViewNotify', ['Title', 'Sub', 'Body']]]);
-
-  // Exec error -> falls back to osascript
-  const fbCalls = [];
-  const fakeRunFail = (cmd, args, opts, cb) => { fbCalls.push(cmd); if (cmd === '/fake/BetterViewNotify') cb?.(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })); else cb?.(null); };
-  notify('Title', 'Sub', 'Body', fakeRunFail, { bin: '/fake/BetterViewNotify' });
-  assert.deepEqual(fbCalls, ['/fake/BetterViewNotify', '/usr/bin/osascript']);
-
-  // Permission denied (exit 2) -> does NOT spam osascript fallback
-  const deniedCalls = [];
-  const fakeRunDenied = (cmd, args, opts, cb) => { deniedCalls.push(cmd); cb?.(Object.assign(new Error('denied'), { code: 2 })); };
-  notify('Title', 'Sub', 'Body', fakeRunDenied, { bin: '/fake/BetterViewNotify' });
-  assert.deepEqual(deniedCalls, ['/fake/BetterViewNotify']);
-
-  // Missing helper -> direct osascript
-  const noBinCalls = [];
-  notify('Title', 'Sub', 'Body', (cmd) => noBinCalls.push(cmd), { bin: null });
-  assert.deepEqual(noBinCalls, ['/usr/bin/osascript']);
-});
-
-test('v0.7.0 config & Aurora UI bundle contain eager open, PreInvocation, dual rings, quick compact, and in-place patching', () => {
+test('v0.7.0 config & Aurora UI bundle keep lean read-only core and exclude removed features', () => {
   const mcpCfg = JSON.parse(readFileSync(join(ROOT, 'mcp_config.json'), 'utf8'));
-  assert.equal(mcpCfg.mcpServers.view.tools.open.eager, true);
-  const hooksCfg = JSON.parse(readFileSync(join(ROOT, 'hooks.json'), 'utf8'));
-  assert.ok(Array.isArray(hooksCfg['better-view-auto-open'].PreInvocation));
+  assert.equal(mcpCfg.mcpServers.view.tools, undefined, 'no eager open hook needed');
 
   const html = appHtml();
   assert.match(html, /class="dual-ring"|dual-ring/);
-  assert.match(html, /compact-btn/);
-  assert.match(html, /triggerQuickCompact/);
   assert.match(html, /quotaCardCache/);
   assert.match(html, /ensureCtxDom/);
-  assert.match(html, /manualFocusId/);
-  assert.doesNotMatch(html, /共享额度/, 'never show bogus Shared quota label');
+  assert.match(html, /id="conv-title"/);
+  assert.match(html, /teamLabel/);
+  assert.doesNotMatch(html, /copy_compact|triggerQuickCompact|effortJump|bgQuiet|sendMessage|updateModelContext|X-Sidecar-Token|EventSource|id="picker"|preview-bar|共享额度/, 'removed features must stay out of UI bundle');
 
-  // State-gated Gemini cosmic aura (0 idle animation, finite keyframes, hidden pause, effortJump.to fix)
+  // State-gated Gemini cosmic aura (0 idle animation, finite keyframes, hidden pause)
   assert.match(html, /data-cosmos="run"/);
   assert.match(html, /cosmosStarsRun 6\.8s ease-in-out 1 both/);
   assert.match(html, /data-hidden="1"/);
   assert.match(html, /syncCosmos/);
   assert.doesNotMatch(html, /auroraBreath/, 'no unconditional infinite idle aurora loop');
-  assert.match(html, /root\.effortJump\.to\.toUpperCase\(\)/);
-  assert.doesNotMatch(html, /root\.effortJump\.toUpperCase\(\)/, 'effortJump must read .to before .toUpperCase()');
   assert.ok(Buffer.byteLength(html, 'utf8') < 140_000, 'single-file inline HTML stays compact (<140 KB)');
   const manifest = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf8'));
   assert.equal(manifest.author?.name, 'ytsu-ki');
   assert.equal(manifest.suggestedPrompts?.length, 3);
-});
-
-test('mcp-bridge sends SEP-1865 array content for ui/message and rejects on {isError: true}', async () => {
-  const vm = await import('node:vm');
-  const src = readFileSync(join(ROOT, 'sidecars/panel/ui/mcp-bridge.js'), 'utf8');
-  const listeners = [];
-  const posted = [];
-  let nextReply = () => ({ result: {} });
-  const parent = {
-    postMessage(msg) {
-      posted.push(msg);
-      if (msg.method === 'ui/initialize') {
-        queueMicrotask(() => listeners.forEach((fn) => fn({
-          source: parent,
-          data: { jsonrpc: '2.0', id: msg.id, result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'dark' } } },
-        })));
-      } else if (msg.method === 'tools/call') {
-        queueMicrotask(() => listeners.forEach((fn) => fn({
-          source: parent,
-          data: { jsonrpc: '2.0', id: msg.id, result: { structuredContent: { runs: [], teams: [] } } },
-        })));
-      } else if (msg.method === 'ui/message' || msg.method === 'ui/update-model-context') {
-        const body = nextReply(msg);
-        queueMicrotask(() => listeners.forEach((fn) => fn({ source: parent, data: { jsonrpc: '2.0', id: msg.id, ...body } })));
-      }
-    },
-  };
-  const win = {
-    parent,
-    addEventListener(ev, fn) { if (ev === 'message') listeners.push(fn); },
-  };
-  const ctx = {
-    window: win,
-    document: { documentElement: { dataset: {}, style: { setProperty() {} } } },
-    setTimeout: (fn) => ({ fn }), // prevent background polling timer from keeping test alive
-    clearTimeout() {},
-  };
-  vm.runInNewContext(src, ctx);
-  await win.BV_HOST.start(() => {}, () => {});
-
-  // 1) Normal ui/message sends ContentBlock[] array
-  await win.BV_HOST.sendMessage('/compact');
-  const m1 = posted.find((m) => m.method === 'ui/message');
-  assert.deepEqual(JSON.parse(JSON.stringify(m1.params)), { role: 'user', content: [{ type: 'text', text: '/compact' }] });
-
-  // 2) target:'new' preserves Antigravity _meta alongside ContentBlock[]
-  await win.BV_HOST.sendMessage('handoff', { target: 'new' });
-  const m2 = posted.filter((m) => m.method === 'ui/message')[1];
-  assert.deepEqual(JSON.parse(JSON.stringify(m2.params)), {
-    role: 'user',
-    content: [{ type: 'text', text: 'handoff' }],
-    _meta: { 'com.google.antigravity/message': { target: 'new' } },
-  });
-
-  // 3) Host returning { isError: true } rejects so UI falls back cleanly instead of falsely claiming success
-  nextReply = () => ({ result: { isError: true } });
-  await assert.rejects(() => win.BV_HOST.sendMessage('/compact'), /host rejected message/);
 });
 
 test('fast conversation switching: split-write focus, refreshHot + sinceRev, stale lsStatus override, and mcp-bridge repoll', async () => {
@@ -352,4 +238,55 @@ test('fast conversation switching: split-write focus, refreshHot + sinceRev, sta
   assert.equal(stateCalls.length, 2, 'setFocus() inside onState() must repoll immediately instead of waiting for POLL_MS');
   assert.deepEqual(stateCalls[1], { focusId: B }, 'repoll carries new focusId without stale sinceRev');
   assert.equal(ticked, 123456, 'unchanged fast-path updates clock tick without full re-render');
+});
+
+test('project resolution: loadProjects + conversation_summaries.db + workspace fallback + Store.state().project', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const projDir = join(AG, 'projects-test');
+  mkdirSync(projDir, { recursive: true });
+  writeFileSync(join(projDir, 'p1.json'), JSON.stringify({ id: 'p-1', name: 'better-view/panel' }));
+  writeFileSync(join(projDir, 'p2.json'), JSON.stringify({ id: 'p-2', name: 'google-workflow' }));
+
+  const dbFile = join(AG, 'conversation_summaries.db');
+  const db = new DatabaseSync(dbFile);
+  db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT, workspace_uris TEXT)');
+  const c1 = 'aaaa1111-1111-4111-8111-111111111111';
+  const c2 = 'bbbb2222-2222-4222-8222-222222222222';
+  const c3 = 'cccc3333-3333-4333-8333-333333333333';
+  db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)').run(c1, 'p-1', '[]');
+  db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)').run(c2, 'p-2', '["file:///Users/me/work/google-workflow"]');
+  db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)').run(c3, '', '[]');
+  db.close();
+
+  const mkConv = (id, title) => {
+    const dir = join(AG, 'brain', id, '.system_generated', 'logs');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'transcript.jsonl'), JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', created_at: '2026-11-29T08:00:00Z', content: `<USER_REQUEST>${title}</USER_REQUEST>` }) + '\n');
+    mkdirSync(join(AG, 'annotations'), { recursive: true });
+    writeFileSync(join(AG, 'annotations', `${id}.pbtxt`), `title:"${title}" last_user_view_time:{seconds:1795900000}\n`);
+  };
+  mkConv(c1, '三轮｜debug');
+  mkConv(c2, '三轮｜debug');
+  mkConv(c3, '全局闲聊');
+
+  const projectsMap = loadProjects(projDir);
+  assert.equal(projectsMap.get('p-1'), 'better-view/panel');
+  const dbMap = convSummaries(dbFile);
+  assert.equal(dbMap.get(c2).projectId, 'p-2');
+  assert.equal(workspaceName('file:///Users/me/My%20App/'), 'My App');
+  assert.equal(resolveProjectName(dbMap.get(c1), projectsMap), 'better-view/panel');
+  assert.equal(resolveProjectName({ projectId: 'missing', workspaceUri: 'file:///Users/me/repo-x' }, projectsMap), 'repo-x');
+
+  const store = new Store();
+  store.scan();
+  store.convs.get(c2).ls = { status: 'CASCADE_RUN_STATUS_IDLE', workspaceUri: 'file:///Users/me/work/google-workflow' };
+  const s = store.state({ focusId: c2 });
+  const t2 = s.teams.find((t) => t.rootId === c2);
+  const t3 = s.teams.find((t) => t.rootId === c3);
+  assert.equal(t2.project, 'google-workflow');
+  assert.equal(s.runs[0].project, 'google-workflow');
+  assert.equal(t3.project, null);
+  assert.equal(convLabel(t2.project, t2.title), 'google-workflow / 三轮｜debug');
+  assert.equal(convLabel(t3.project, t3.title), '全局闲聊');
+  assert.equal(convLabel('game', 'game'), 'game');
 });

@@ -4,8 +4,8 @@ import { mkdtempSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { JsonlTailer } from '../sidecars/panel/lib/transcript.mjs';
-import { encodeEnvelope, decodeEnvelopes, findAll } from '../sidecars/panel/lib/hub.mjs';
-import { normalizeQuota, extractContext, decodePbString } from '../sidecars/panel/lib/store.mjs';
+import { findAll } from '../sidecars/panel/lib/hub.mjs';
+import { normalizeQuota, decodePbString } from '../sidecars/panel/lib/store.mjs';
 
 test('JsonlTailer reads increments, buffers partial lines, survives truncation', () => {
   const f = join(mkdtempSync(join(tmpdir(), 'bv-')), 't.jsonl');
@@ -18,18 +18,6 @@ test('JsonlTailer reads increments, buffers partial lines, survives truncation',
   assert.deepEqual(tail.poll(), []);
   writeFileSync(f, '{"b":1}\n'); // replaced with a shorter file
   assert.deepEqual(tail.poll(), [{ b: 1 }]);
-});
-
-test('Connect envelopes round-trip, split across chunks, with end-of-stream flag', () => {
-  const a = encodeEnvelope({ x: 1 });
-  const b = encodeEnvelope({ y: '二' });
-  const end = Buffer.concat([Buffer.from([2, 0, 0, 0, 2]), Buffer.from('{}')]);
-  const all = Buffer.concat([a, b, end]);
-  const first = decodeEnvelopes(all.subarray(0, a.length + 3));
-  assert.deepEqual(first.messages.map((m) => m.data), [{ x: 1 }]);
-  const second = decodeEnvelopes(Buffer.concat([first.rest, all.subarray(a.length + 3)]));
-  assert.deepEqual(second.messages.map((m) => [m.end, m.data]), [[false, { y: '二' }], [true, {}]]);
-  assert.equal(second.rest.length, 0);
 });
 
 test('normalizeQuota reads RetrieveUserQuotaSummary groups and buckets', () => {
@@ -52,12 +40,7 @@ test('normalizeQuota falls back to nested quotaInfo (GetUserStatus shape)', () =
   assert.deepEqual(q.map((b) => [b.label, Math.round(b.usedFraction * 100)]), [['Gemini Flash', 40]]);
 });
 
-test('extractContext finds contextWindowUsage at any depth; int64 strings become numbers', () => {
-  const ctx = extractContext({ update: { conversationUpdate: { contextWindowUsage: { estimatedTokensUsed: '151000', maxContextTokens: '1048576', estimatedAfterCompaction: '40000' } } } });
-  assert.equal(ctx.used, 151000);
-  assert.equal(ctx.max, 1048576);
-  assert.equal(ctx.afterCompaction, 40000);
-  assert.equal(extractContext({ nothing: true }), null);
+test('findAll finds nested keys at any depth', () => {
   assert.equal(findAll({ a: [{ k: 1 }, { b: { k: 2 } }] }, 'k').length, 2);
 });
 
@@ -75,19 +58,6 @@ test('normalizeQuota: omitted remainingFraction on an identified bucket means ex
     { displayName: 'by amount', remainingAmount: '12' },
   ] }] });
   assert.deepEqual(out.map((b) => [b.short, Math.round(b.usedFraction * 100)]), [['Weekly', 66], ['Five Hour', 100]]);
-});
-
-test('model limit cache round-trips and ignores junk', async () => {
-  const { loadModelLimits, saveModelLimits } = await import('../sidecars/panel/lib/store.mjs');
-  const { mkdtempSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const f = join(mkdtempSync(join(tmpdir(), 'bv-')), 'sub', 'models.json');
-  assert.equal(loadModelLimits(f).size, 0);
-  saveModelLimits(new Map([['Gemini 4 Hydrogen (Medium)', 1048576]]), f);
-  assert.equal(loadModelLimits(f).get('Gemini 4 Hydrogen (Medium)'), 1048576);
-  writeFileSync(f, '{"a":"x","b":-1,"c":5}');
-  assert.deepEqual([...loadModelLimits(f)], [['c', 5]]);
 });
 
 test('parseAnnotation reads the title and when you last opened the conversation', async () => {

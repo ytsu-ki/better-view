@@ -29,10 +29,11 @@ test('verdicts come out in English when English is chosen', () => {
   const T0 = Date.parse('2026-11-17T00:00:00Z');
   const r = createRun('x');
   applyRow(r, { step_index: 0, type: 'USER_INPUT', status: 'DONE', created_at: new Date(T0).toISOString(), content: '<USER_REQUEST>go</USER_REQUEST>' });
-  const v = assess(r, { now: T0 + 600_000, lsStatus: 'CASCADE_RUN_STATUS_IDLE', termination: 'EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL' });
-  assert.equal(v.level, 'STOPPED');
-  assert.equal(v.title, 'Stopped before any reply');
-  assert.match(v.evidence.join('\n'), /stopped 10m 0s ago/);
+  applyRow(r, { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(T0 + 1000).toISOString(), tool_calls: [{ name: 'run_command', args: { toolSummary: '"build"' } }] });
+  const v = assess(r, { now: T0 + 600_000, lsStatus: 'CASCADE_RUN_STATUS_IDLE', termination: 'EXECUTOR_TERMINATION_REASON_ERROR' });
+  assert.equal(v.level, 'HALTED');
+  assert.equal(v.title, 'Turn stopped with error');
+  assert.match(v.evidence.join('\n'), /Last activity: 9m 59s ago/);
   setLang('auto');
 });
 

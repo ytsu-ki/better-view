@@ -100,7 +100,7 @@ test('a question asked alongside another tool still waits for you', () => {
 });
 
 test("only the agent's own files become its checklist; a gone or empty one falls back to task.md", () => {
-  const edit = (path) => build([planner(1, [call('write_to_file', { TargetFile: path, CodeContent: '- [ ] x' })])]).checklistFile;
+  const edit = (path) => build([planner(1, [call('write_to_file', { TargetFile: path, CodeContent: '- [ ] x' })]), { step_index: 2, type: 'GENERIC', status: 'DONE', created_at: new Date(T0 + 2000).toISOString(), content: 'ok' }]).checklistFile;
   assert.equal(edit('/Users/me/proj/TODO.md'), null, "your project's TODO.md");
   assert.equal(edit('/Users/me/proj/docs/plan.md'), null);
   assert.equal(edit('/p/.agents/teamwork/worker_m1/progress.md'), '/p/.agents/teamwork/worker_m1/progress.md');

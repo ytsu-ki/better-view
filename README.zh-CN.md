@@ -10,35 +10,32 @@ Google Antigravity 侧边栏插件：一眼看清 Agent 在做什么、进度到
 
 ## 功能
 
-- **极光微光玻璃 UI 与状态门控 Gemini 星空氛围**：柔和玻璃卡片层级取代生硬分割线，顶部采用纯 CSS Gemini 星云与单份矢量微星场——仅在进入运行/思考或任务完成跃迁时优雅浮现，空闲、告警、切后台及 `prefers-reduced-motion` 下严格归零（0 动画、0 `rAF`）；双环与上下文条采用就地 DOM 增量更新，轮询过渡丝滑不闪烁。
+- **瞬时冷启动与事件驱动休眠**：Lazy-First 按需加载 + `open` 首帧预水合，160+ 历史会话下首帧仅 ~30ms；纯 MCP 异步长轮询（`waitMs`，保持 `default-src 'none'` 零网络沙箱）配合工作集优先 `fs.watch` 与 macOS 递归 FSEvents，主会话与子 Agent 步骤更新延迟低至 ~1–2ms；无面板且无活跃回合时自动休眠周期定时器（空闲 0 RPC / 0 轮询）；前端键控原位 DOM Patch，平滑更新不闪烁且不打断文字选中。
+- **极光微光玻璃 UI 与状态门控 Gemini 星空氛围**：采用 `light-dark()` 柔和玻璃卡片层级取代生硬分割线，顶部采用纯 CSS Gemini 星云与单份矢量微星场——仅在进入运行/思考或任务完成跃迁时优雅浮现，空闲、告警、切后台及 `prefers-reduced-motion` 下严格归零（0 动画、0 `rAF`）。
 - **双同心圆环额度（外圈周 / 内圈 5h）**：清晰展示 **Gemini** 与 **Claude** 两大额度池的周额度（外圈）与 5 小时额度（内圈），常驻双行百分比，悬停查看精确重置倒计时（自动归并 Orchestrator 别名，不再误显示“共享额度”）。
-- **上下文健康度与左下角快速压缩**：按真实自动压缩上限（如 `512k`/`256k`，而非标称 `1M`）展示系统、工具、对话分段占比、已压缩次数与缓存命中率；左下角常驻**快速压缩 `/compact`** 按钮（二次轻确认防误触、执行中自动禁用，侧栏内直发、独立视图自动复制）。
-- **新旧会话单次自动展开 & 焦点精准跟随**：通过 `PreInvocation` 单次守卫 Hook + `open` 工具 Eager 预注册覆盖新建与已有会话（每会话仅触发一次，关闭不重弹；设 `BETTER_VIEW_AUTO_OPEN=0` 可关）；修复 Antigravity 2.35 同毫秒视图时间戳平局导致的切换会话不跟随问题，配合侧栏标签右键 **Pin Tab** 可跨会话常驻自动同步。
-- **思考深度防误烧提醒**：醒目标注当前模型与思考深度（如 `⚡ Neon (xhigh)`），检测到重启或切项目后升档时自动标红提示。
-- **卡死与循环暴走检测**：每 2 秒检查所有会话，附带历史 P99 自校准阈值与证据链：
+- **项目 + 会话名展示 & 跨会话异常直达**：自动拼接 `project / 会话名` 区分不同项目的同名会话，支持点击标题栏 `▾` 手动切换近期会话；当其他会话出现异常或等待决策时，点击顶部横幅可直接跳转或展开列表选择，点 **↩ 返回当前会话** 或按 `Esc` 立即返回（`Esc` 也可退出子 Agent 详情页）。
+- **上下文健康度 & 缓存命中率**：从本地 SQLite 只读读取真实自动压缩上限（如 `512k`/`256k`，而非标称 `1M`），分段展示系统提示、工具与对话占比、已压缩次数和缓存命中率。
+- **零噪音确定性告警**：彻底摒弃猜测型“疑似卡住 / 循环暴走”误报，只对宿主事实确认的可行动状态发出提醒：
 
   | 状态 | 触发条件 |
   |---|---|
-  | 等你操作 | Agent 提问，或 Antigravity 等待批准 |
-  | 比平时慢 | 命令或模型调用明显慢于平时 |
-  | 疑似卡住 | 耗时远超平时，或报错后 1 分钟无进展 |
-  | 循环暴走 | 单轮连续高频重复同一工具，或单轮异常暴耗 2.5M+ tokens |
-  | 已停止 · 未完成 | Antigravity 已空闲，但当前轮次未结束 |
+  | 需要决策 | Agent 提出问题（`ask_question`，立即提示） |
+  | 额度已耗尽 | 任一模型额度池降到 0%，或因额度耗尽导致报错中断 |
+  | 任务异常中断 | Antigravity 意外因真实报错或服务重启停止了当前未完成轮次（经因果追平与 5 秒持续确认） |
   | 服务已退出 | Agent 工作时后台服务已断开 |
 
-  手动停止和 `/compact` 不触发告警。多条告警自动折叠为紧凑栈（仅展开最严重 1 条），避免把团队图挤出首屏。
-- **轻量 MCP App 操作闭环**：在 Antigravity 侧栏中，告警卡片支持一键**发送“继续”**、**附带诊断上下文**，上下文高压时支持二次确认**新建交接会话**，点击活动记录里的文件可直接**在侧栏打开对应文件**。
-- **Teamwork 团队图与总进度**：顶部紧凑总进度条（点击可展开阶段项）+ 一屏拓扑图；已完成的分组自动折叠；点击节点查看详情。
-- **macOS 原生图标通知**：安装脚本自动构建轻量 `BetterViewNotify.app`（`UNUserNotificationCenter`，带 Better View 专属图标且点击通知可直达 Antigravity，缺失时平滑降级 `osascript`）；触发「等你操作」「疑似卡住」「循环暴走」「已停止 · 未完成」及 ≥3 分钟长任务完成时提醒。
-- **干净的活动记录**：倒序展示步骤；连续读文件折叠为一行，自动过滤 `update_focus`/`update_steps` 等元工具噪音。
-- **中英双语**：跟随 Antigravity 语言，右上角 **中/EN** 可手动切换。
+  正常运行中、手动停止、`/compact`、`swarm_wait` 挂起、`TERMINAL_CUSTOM_HOOK`、过期重启提示、已终止子会话及历史离线会话均严格 0 误报。
+- **通用多代理拓扑、归档与渐进折叠**：基于 Antigravity 宿主统一元数据（Hub `trajectoryMetadata`、`.system_generated/subagents/*.json` 与 `conversation_summaries.db`），天然适配 Teamwork、Swarm、`invoke_subagent`、Browser、Workflow 及任意未来插件，统一沿用现有流程图设计；同类型已完成普通子代理 ≥3 个时自动折叠为单行汇总胶囊，已终止（`KILLED`）子会话折入底部「已归档」抽屉，点击均可展开查看详情（按 `Esc` 返回）。
+- **macOS 原生图标通知与权限自检**：通过独立签名的轻量 `BetterViewNotify.app`（`UNUserNotificationCenter`，不再使用脚本编辑器）发出带 Better View 专属图标与系统提示音的精简通知，启动时自动只读探测通知权限（未授权时在侧栏顶部提示），点击通知直接切回 Antigravity；当 Antigravity 在前台聚焦当前会话时自动免打扰，键鼠空闲超过 60 秒（离席/锁屏）自动豁免以免漏提醒。
+- **干净的活动记录**：倒序展示步骤；连续读文件折叠为一行，自动过滤 `update_focus`/`update_steps` 等元工具噪音，点击文件步骤可直接在侧栏打开对应文件。
+- **中英双语**：跟随 Antigravity 语言，右上角 **中/EN** 可手动切换（按住 Option 点击恢复自动跟随）。
 
-> 无变化时不重绘，选中文字时暂停刷新，方便直接复制命令和报错。
+> 空闲期零轮询、原位 DOM 更新且选中文字时自动暂缓刷新，方便直接复制命令和报错。
 
 ## 环境要求
 
-- macOS（通知依赖 `osascript`）
-- Antigravity 2.35+（实测 2.35.2）
+- macOS（原生通知经 `BetterViewNotify.app` / `UNUserNotificationCenter` 投递）
+- Antigravity 2.35+（实测 2.37.0）
 - Node.js 22+（自动查找 `PATH`、Homebrew、Volta、nvm；找不到时设 `BETTER_VIEW_NODE`）
 
 ## 安装
@@ -50,9 +47,8 @@ cd better-view && sh scripts/install-plugin.sh
 
 脚本会用 `agy plugin validate --strict` 校验（若存在 `agy`）并复制到 `~/.gemini/config/plugins/better-view`。安装或更新后重启 Antigravity（或刷新 `better-view_view` MCP 服务）。
 
-- **打开**：多步/需调工具的新会话首轮自动在侧栏展开；也可随时从侧边栏 **+** 菜单（或 **Overview ▸ Extensions**）→ **Better View** 手动打开。
+- **打开**：在右侧辅助面板点 **Plugins → Better View** 并排打开（或直接对助手说「打开 Better View」）。
 - **卸载**：删除 `~/.gemini/config/plugins/better-view` 并重启 Antigravity。
-- **浏览器模式**：运行 `npm start`，访问 http://127.0.0.1:47321/。
 
 ## 设置
 
@@ -60,22 +56,20 @@ cd better-view && sh scripts/install-plugin.sh
 
 | 变量 | 说明 |
 |---|---|
-| `BETTER_VIEW_AUTO_OPEN` | 设为 `0` 关闭新会话自动展开（Hook 环境变量） |
 | `BETTER_VIEW_NOTIFY` | 设为 `0` 关闭通知 |
+| `BETTER_VIEW_NOTIFY_FOREGROUND` | 设为 `1` 时即使 Antigravity 在前台聚焦当前会话也发送通知 |
 | `BETTER_VIEW_LANG` | `zh` 或 `en`（优先级高于 **中/EN** 按钮） |
 | `BETTER_VIEW_NODE` | 指定 `node` 路径 |
-| `BETTER_VIEW_PORT` | `npm start` 端口（默认 `47321`） |
 | `BETTER_VIEW_AG_DIR` | Antigravity 数据目录（默认 `~/.gemini/antigravity`） |
 
 ## 读取与隐私
 
 对 Antigravity 只读，数据不离开本机。
 
-- **读取**：`~/.gemini/antigravity/brain/`（会话记录与 `task.md`）、`annotations/`（标题）、`conversations/<id>.db`（上下文构成，只读打开），以及 `127.0.0.1` 上的 Antigravity 本地语言服务（状态、额度、实时上下文）。
-- **写入**：`~/.cache/better-view/`（语言偏好、校准阈值、通知进程标识）和 `~/Library/Logs/better-view/mcp.log`（仅记启停与方法名，不记内容）。
-- **监听**：仅限 `127.0.0.1`。
+- **读取**：`~/.gemini/antigravity/brain/`（会话记录与 `task.md`）、`annotations/`（标题）、`conversation_summaries.db` 与 `conversations/<id>.db`（项目与上下文构成，只读打开），以及 `127.0.0.1` 上的 Antigravity 本地语言服务（状态、额度）。
+- **写入**：`~/.cache/better-view/`（语言偏好、通知进程租约、历史阈值校准缓存）和 `~/Library/Logs/better-view/mcp.log`（仅记启停与方法名，不记内容）。
 
-以纯 MCP App 接入侧边面板（并可通过 `npm start` 运行独立浏览器视图）。
+作为纯只读 MCP App 运行在 Antigravity 侧边面板中。
 
 ## 开发
 
@@ -83,13 +77,13 @@ cd better-view && sh scripts/install-plugin.sh
 npm test
 ```
 
-在 http://127.0.0.1:47403/ 模拟一次 Teamwork 运行（一个 worker 报错卡住，一个偏慢）：
+使用本机历史 transcript 回放卡死检测：
 
 ```bash
-node test/sim-team.mjs /tmp/bv-team-sim
+node scripts/replay_stalls.mjs
 ```
 
-> 会删除并重建目标目录，请传入临时路径。中文设计文档见 [DESIGN.md](DESIGN.md)。
+中文设计文档见 [DESIGN.md](DESIGN.md)。
 
 ## 许可证
 
